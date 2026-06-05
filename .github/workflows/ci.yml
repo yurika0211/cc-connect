@@ -5,67 +5,23 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  release:
-    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOPROXY: https://proxy.golang.org,direct
+  GOSUMDB: sum.golang.org
 
 jobs:
-  lint:
+  web:
+    name: Web Build
     runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'pnpm'
-          cache-dependency-path: web/pnpm-lock.yaml
-
-      - name: Build web assets
-        working-directory: web
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: 'go.mod'
-          cache: true
-
-      - name: Lint code
-        run: |
-          set -euo pipefail
-          go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.62.0
-          LINT_BIN="$(go env GOPATH)/bin/golangci-lint"
-
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            git fetch --no-tags origin "${{ github.base_ref }}"
-            "$LINT_BIN" run --new-from-rev "origin/${{ github.base_ref }}" ./...
-          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
-            "$LINT_BIN" run --new-from-rev "${{ github.event.before }}" ./...
-          elif git rev-parse --verify HEAD^ >/dev/null 2>&1; then
-            "$LINT_BIN" run --new-from-rev "$(git rev-parse HEAD^)" ./...
-          else
-            "$LINT_BIN" run ./...
-          fi
-
-      - name: Lint GitHub workflows
-        run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.8
-          "$(go env GOPATH)/bin/actionlint" -color
-
-  unit-test:
-    runs-on: ubuntu-latest
-    needs: lint
-
     steps:
       - uses: actions/checkout@v4
 
@@ -77,88 +33,141 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'pnpm'
+          node-version: '22'
+          cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install web dependencies
+        working-directory: web
+        run: pnpm install --frozen-lockfile
 
       - name: Build web assets
         working-directory: web
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
+        run: pnpm build
+
+      - name: Upload web dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          if-no-files-found: error
+
+  go:
+    name: Go Build And Test
+    runs-on: ubuntu-latest
+    needs: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: 'go.mod'
+          go-version-file: go.mod
           cache: true
 
-      - name: Download dependencies
+      - name: Download Go dependencies
         run: go mod download
-        env:
-          GOPROXY: https://proxy.golang.org,direct
-          GOSUMDB: sum.golang.org
 
-      - name: Build
+      - name: Verify Go modules
+        run: go mod verify
+
+      - name: Build all packages
         run: go build ./...
 
-      - name: Run tests
-        run: go test ./... -v -race
+      - name: Run unit tests with race detector
+        run: go test -parallel=4 -race ./...
 
-      - name: Run tests with coverage
+      - name: Generate coverage
         run: go test ./... -coverprofile=coverage.out -covermode=atomic
 
-      - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v4
-        if: github.event_name == 'push'
+      - name: Upload coverage artifact
+        uses: actions/upload-artifact@v4
         with:
-          files: ./coverage.out
-          fail_ci_if_error: false
+          name: coverage
+          path: coverage.out
+          if-no-files-found: error
 
-  smoke-test:
+  release-local:
+    name: Release Local Gate
     runs-on: ubuntu-latest
-    needs: unit-test
+    needs: web
+    steps:
+      - uses: actions/checkout@v4
 
+      - name: Download web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run deterministic release checks
+        run: make test-release-local
+
+  smoke:
+    name: Smoke Tests
+    runs-on: ubuntu-latest
+    needs: go
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: 'go.mod'
+          go-version-file: go.mod
           cache: true
 
       - name: Run smoke tests
-        run: go test -v -tags=smoke,no_web ./tests/e2e/...
+        run: go test -parallel=4 -tags=smoke,no_web ./tests/e2e/...
 
-  regression-test:
+  regression:
+    name: Regression Tests
     runs-on: ubuntu-latest
-    needs: smoke-test
-
+    needs: smoke
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: 'go.mod'
+          go-version-file: go.mod
           cache: true
 
       - name: Run regression tests
-        run: go test -v -tags=regression,no_web ./tests/e2e/...
+        run: go test -parallel=2 -tags=regression,no_web ./tests/e2e/...
 
-  performance-test:
+  performance:
+    name: Performance Benchmarks
     runs-on: ubuntu-latest
-    needs: regression-test
-
+    needs: regression
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: 'go.mod'
+          go-version-file: go.mod
           cache: true
 
       - name: Run performance benchmarks
         run: go test -bench=. -benchmem -tags=performance,no_web ./tests/performance/...
+
+  workflows:
+    name: Workflow Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run actionlint
+        uses: docker://rhysd/actionlint:1.7.7

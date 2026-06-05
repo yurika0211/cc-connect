@@ -34,6 +34,22 @@ We usually acknowledge new issues within about 1 to 2 business days. More comple
 go test ./...
 ```
 
+- Match the CI gates when the change touches those areas:
+
+```bash
+(cd web && pnpm install --frozen-lockfile && pnpm build)
+go build ./...
+go test -parallel=4 -race ./...
+make test-release-local
+go test -parallel=4 -tags=smoke,no_web ./tests/e2e/...
+go test -parallel=2 -tags=regression,no_web ./tests/e2e/...
+go test -bench=. -benchmem -tags=performance,no_web ./tests/performance/...
+```
+
+The GitHub Actions CI builds web assets first, then runs Go build/test, the
+deterministic `make test-release-local` gate, smoke/regression tests, performance
+benchmarks, and workflow lint. Tagged releases use the separate Release workflow.
+
 - Call out breaking changes explicitly in the PR description.
 - Update docs or examples when behavior or configuration changes.
 - If you are fixing an issue, link it in the PR body with `Closes #<number>` when appropriate.
@@ -89,6 +105,22 @@ Commercial support, custom work, or enterprise inquiries can go through the same
 ```bash
 go test ./...
 ```
+
+- 如果改动影响对应模块，建议按 CI 门禁补充执行：
+
+```bash
+(cd web && pnpm install --frozen-lockfile && pnpm build)
+go build ./...
+go test -parallel=4 -race ./...
+make test-release-local
+go test -parallel=4 -tags=smoke,no_web ./tests/e2e/...
+go test -parallel=2 -tags=regression,no_web ./tests/e2e/...
+go test -bench=. -benchmem -tags=performance,no_web ./tests/performance/...
+```
+
+当前 GitHub Actions CI 会先构建 web 资源，再执行 Go build/test、确定性的
+`make test-release-local` 门禁、smoke/regression 测试、performance benchmark
+和 workflow lint。打 tag 发版走单独的 Release workflow。
 
 - 如果包含 breaking change，请在 PR 描述中明确说明。
 - 如果改动影响行为或配置，请同步更新文档或示例。
