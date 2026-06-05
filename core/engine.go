@@ -26,7 +26,7 @@ import (
 )
 
 const maxPlatformMessageLen = 4000
-const telegramBotCommandLimit = 100
+const defaultSkillsPageSize = 12
 const defaultMaxQueuedMessages = 5 // default cap for queued messages per session
 
 const (
@@ -628,7 +628,6 @@ func (e *Engine) SetWebStatusFunc(fn func() string)                    { e.webSt
 func (e *Engine) SetSkipGit(skipGit bool) {
 	e.skipGit = skipGit
 }
-
 
 // SetInjectSender controls whether sender identity (platform and user ID) is
 // prepended to each message before forwarding it to the agent. When enabled,
@@ -1674,9 +1673,9 @@ func (e *Engine) markPlatformUnavailable(p Platform) bool {
 
 func (e *Engine) initPlatformCapabilities(p Platform) {
 	if registrar, ok := p.(CommandRegistrar); ok {
-		commands, skillsOmitted := e.menuCommandsForPlatform(p.Name())
-		if skillsOmitted && strings.EqualFold(p.Name(), "telegram") {
-			slog.Info("telegram: omitting skill commands from menu due to command limit", "project", e.name)
+		commands, skillsOmitted := e.menuCommandsForPlatform(p)
+		if skillsOmitted {
+			slog.Info("omitting skill commands from platform menu due to command limit", "project", e.name, "platform", p.Name())
 		}
 		if err := registrar.RegisterCommands(commands); err != nil {
 			slog.Error("platform command registration failed", "project", e.name, "platform", p.Name(), "error", err)
@@ -4868,7 +4867,7 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 	case "commands":
 		e.cmdCommands(p, msg, args)
 	case "skills":
-		e.cmdSkills(p, msg)
+		e.cmdSkills(p, msg, args)
 	case "config":
 		e.cmdConfig(p, msg, args)
 	case "doctor":
@@ -7452,15 +7451,16 @@ func (e *Engine) GetAllCommands() []BotCommandInfo {
 	return commands
 }
 
-func (e *Engine) menuCommandsForPlatform(platformName string) ([]BotCommandInfo, bool) {
+func (e *Engine) menuCommandsForPlatform(p Platform) ([]BotCommandInfo, bool) {
 	commands := e.GetAllCommands()
-	if !strings.EqualFold(platformName, "telegram") {
+	limiter, ok := p.(CommandMenuLimiter)
+	if !ok || limiter.CommandMenuLimit() <= 0 {
 		return commands, false
 	}
-	return telegramMenuCommandsAllOrNone(commands)
+	return platformMenuCommandsAllOrNone(p, commands, limiter.CommandMenuLimit())
 }
 
-func telegramMenuCommandsAllOrNone(commands []BotCommandInfo) ([]BotCommandInfo, bool) {
+func platformMenuCommandsAllOrNone(p Platform, commands []BotCommandInfo, limit int) ([]BotCommandInfo, bool) {
 	var nonSkill []BotCommandInfo
 	var skill []BotCommandInfo
 	for _, command := range commands {
@@ -7471,17 +7471,17 @@ func telegramMenuCommandsAllOrNone(commands []BotCommandInfo) ([]BotCommandInfo,
 		nonSkill = append(nonSkill, command)
 	}
 
-	if len(telegramMenuEntryNames(append(append([]BotCommandInfo{}, nonSkill...), skill...))) <= telegramBotCommandLimit {
+	if len(platformMenuEntryNames(p, append(append([]BotCommandInfo{}, nonSkill...), skill...))) <= limit {
 		return commands, false
 	}
 	return nonSkill, len(skill) > 0
 }
 
-func telegramMenuEntryNames(commands []BotCommandInfo) []string {
+func platformMenuEntryNames(p Platform, commands []BotCommandInfo) []string {
 	var names []string
 	seen := make(map[string]bool)
 	for _, command := range commands {
-		name := sanitizeTelegramMenuCommand(command.Command)
+		name := displayCommandForPlatform(p, command.Command)
 		if name == "" || seen[name] {
 			continue
 		}
@@ -7489,31 +7489,6 @@ func telegramMenuEntryNames(commands []BotCommandInfo) []string {
 		names = append(names, name)
 	}
 	return names
-}
-
-func sanitizeTelegramMenuCommand(cmd string) string {
-	cmd = strings.ToLower(cmd)
-	var b strings.Builder
-	for _, c := range cmd {
-		switch {
-		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
-			b.WriteRune(c)
-		default:
-			b.WriteByte('_')
-		}
-	}
-	result := b.String()
-	for strings.Contains(result, "__") {
-		result = strings.ReplaceAll(result, "__", "_")
-	}
-	result = strings.Trim(result, "_")
-	if len(result) == 0 || result[0] < 'a' || result[0] > 'z' {
-		return ""
-	}
-	if len(result) > 32 {
-		result = result[:32]
-	}
-	return result
 }
 
 func (e *Engine) cmdModel(p Platform, msg *Message, args []string) {
@@ -9416,7 +9391,7 @@ func (e *Engine) handleCardNav(action string, sessionKey string) *Card {
 	case "/config":
 		return e.renderConfigCard()
 	case "/skills":
-		return e.renderSkillsCard()
+		return e.renderSkillsCardPage(parsePositivePage(args))
 	case "/doctor":
 		return e.renderDoctorCard()
 	case "/whoami":
@@ -10988,22 +10963,70 @@ func (e *Engine) renderConfigCard() *Card {
 }
 
 func (e *Engine) renderSkillsCard() *Card {
+	return e.renderSkillsCardPage(1)
+}
+
+func (e *Engine) renderSkillsCardPage(page int) *Card {
 	skills := e.skills.ListAll()
 	if len(skills) == 0 {
 		return e.simpleCard(e.i18n.T(MsgCardTitleSkills), "purple", e.i18n.T(MsgSkillsEmpty))
 	}
+	page = clampPage(page, len(skills), defaultSkillsPageSize)
+	start, end := pageBounds(page, len(skills), defaultSkillsPageSize)
 
 	var sb strings.Builder
 	sb.WriteString(e.i18n.Tf(MsgSkillsTitle, e.agent.Name(), len(skills)))
-	for _, s := range skills {
+	for _, s := range skills[start:end] {
 		sb.WriteString(fmt.Sprintf("  /%s — %s\n", s.Name, s.Description))
 	}
 
-	return NewCard().Title(e.i18n.T(MsgCardTitleSkills), "purple").
+	cb := NewCard().Title(e.i18n.T(MsgCardTitleSkills), "purple").
 		Markdown(sb.String()).
-		Note(e.i18n.T(MsgSkillsHint)).
-		Buttons(e.cardBackButton()).
-		Build()
+		Note(e.i18n.T(MsgSkillsHint))
+
+	var navBtns []CardButton
+	if page > 1 {
+		navBtns = append(navBtns, e.cardPrevButton(fmt.Sprintf("nav:/skills %d", page-1)))
+	}
+	navBtns = append(navBtns, e.cardBackButton())
+	if end < len(skills) {
+		navBtns = append(navBtns, e.cardNextButton(fmt.Sprintf("nav:/skills %d", page+1)))
+	}
+	cb.Buttons(navBtns...)
+	return cb.Build()
+}
+
+func clampPage(page, total, pageSize int) int {
+	if pageSize <= 0 {
+		pageSize = total
+	}
+	totalPages := 1
+	if total > 0 {
+		totalPages = (total + pageSize - 1) / pageSize
+	}
+	if page < 1 {
+		return 1
+	}
+	if page > totalPages {
+		return totalPages
+	}
+	return page
+}
+
+func pageBounds(page, total, pageSize int) (int, int) {
+	if total <= 0 {
+		return 0, 0
+	}
+	if pageSize <= 0 {
+		pageSize = total
+	}
+	page = clampPage(page, total, pageSize)
+	start := (page - 1) * pageSize
+	end := start + pageSize
+	if end > total {
+		end = total
+	}
+	return start, end
 }
 
 func (e *Engine) renderDoctorCard() *Card {
@@ -11889,7 +11912,14 @@ func (e *Engine) executeSkill(p Platform, msg *Message, skill *Skill, args []str
 	go e.processInteractiveMessageWith(p, msg, session, agent, sessions, interactiveKey, workspaceDir, msg.SessionKey)
 }
 
-func (e *Engine) cmdSkills(p Platform, msg *Message) {
+func (e *Engine) cmdSkills(p Platform, msg *Message, args []string) {
+	page := parsePositivePageArgs(args)
+	if _, ok := p.(InlineButtonSender); ok {
+		content, buttons := e.inlineSkillsPage(p, page)
+		e.replyWithButtons(p, msg.ReplyCtx, content, buttons)
+		return
+	}
+
 	if !supportsCards(p) {
 		skills := e.skills.ListAll()
 		if len(skills) == 0 {
@@ -11901,53 +11931,123 @@ func (e *Engine) cmdSkills(p Platform, msg *Message) {
 		sb.WriteString(e.i18n.Tf(MsgSkillsTitle, e.agent.Name(), len(skills)))
 
 		for _, s := range skills {
-			sb.WriteString(fmt.Sprintf("  /%s — %s\n", displayCommandForPlatform(p.Name(), s.Name), s.Description))
+			sb.WriteString(fmt.Sprintf("  /%s — %s\n", displayCommandForPlatform(p, s.Name), s.Description))
 		}
 
 		sb.WriteString("\n" + e.i18n.T(MsgSkillsHint))
-		if _, skillsOmitted := e.menuCommandsForPlatform(p.Name()); skillsOmitted && strings.EqualFold(p.Name(), "telegram") {
+		if _, skillsOmitted := e.menuCommandsForPlatform(p); skillsOmitted {
 			sb.WriteString("\n" + e.i18n.T(MsgSkillsTelegramMenuHint))
 		}
 		e.reply(p, msg.ReplyCtx, sb.String())
 		return
 	}
 
-	e.replyWithCard(p, msg.ReplyCtx, e.renderSkillsCard())
+	e.replyWithCard(p, msg.ReplyCtx, e.renderSkillsCardPage(page))
 }
 
-func displayCommandForPlatform(platformName, command string) string {
-	if !strings.EqualFold(platformName, "telegram") {
-		return command
+func parsePositivePageArgs(args []string) int {
+	if len(args) == 0 {
+		return 1
 	}
-	if sanitized := sanitizeTelegramDisplayCommand(command); sanitized != "" {
-		return sanitized
-	}
-	return command
+	return parsePositivePage(args[0])
 }
 
-func sanitizeTelegramDisplayCommand(cmd string) string {
-	cmd = strings.ToLower(cmd)
-	var b strings.Builder
-	for _, c := range cmd {
-		switch {
-		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
-			b.WriteRune(c)
-		default:
-			b.WriteByte('_')
+func parsePositivePage(raw string) int {
+	page, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || page < 1 {
+		return 1
+	}
+	return page
+}
+
+func (e *Engine) inlineSkillsPage(p Platform, page int) (string, [][]ButtonOption) {
+	skills := e.skills.ListAll()
+	if len(skills) == 0 {
+		return e.i18n.T(MsgSkillsEmpty), nil
+	}
+
+	page = clampPage(page, len(skills), defaultSkillsPageSize)
+	start, end := pageBounds(page, len(skills), defaultSkillsPageSize)
+	totalPages := (len(skills) + defaultSkillsPageSize - 1) / defaultSkillsPageSize
+
+	var sb strings.Builder
+	sb.WriteString(e.i18n.Tf(MsgSkillsTitle, e.agent.Name(), len(skills)))
+	for _, s := range skills[start:end] {
+		sb.WriteString(fmt.Sprintf("  /%s — %s\n", displayCommandForPlatform(p, s.Name), s.Description))
+	}
+	sb.WriteString("\n" + e.i18n.T(MsgSkillsHint))
+	if _, skillsOmitted := e.menuCommandsForPlatform(p); skillsOmitted {
+		sb.WriteString("\n" + e.i18n.T(MsgSkillsTelegramMenuHint))
+	}
+
+	buttons := skillButtonsForPlatform(p, skills[start:end])
+	var nav []ButtonOption
+	if page > 1 {
+		nav = append(nav, ButtonOption{Text: e.i18n.T(MsgCardPrev), Data: fmt.Sprintf("cmd:/skills %d", page-1)})
+	}
+	if totalPages > 1 {
+		nav = append(nav, ButtonOption{Text: fmt.Sprintf("%d/%d", page, totalPages), Data: fmt.Sprintf("cmd:/skills %d", page)})
+	}
+	if page < totalPages {
+		nav = append(nav, ButtonOption{Text: e.i18n.T(MsgCardNext), Data: fmt.Sprintf("cmd:/skills %d", page+1)})
+	}
+	if len(nav) > 0 {
+		buttons = append(buttons, nav)
+	}
+
+	return sb.String(), buttons
+}
+
+func skillButtonsForPlatform(p Platform, skills []*Skill) [][]ButtonOption {
+	var rows [][]ButtonOption
+	var row []ButtonOption
+	for _, s := range skills {
+		command := displayCommandForPlatform(p, s.Name)
+		if command == "" {
+			continue
+		}
+		label := s.DisplayName
+		if label == "" {
+			label = s.Name
+		}
+		label = truncateButtonLabel(label, 24)
+		row = append(row, ButtonOption{
+			Text: label,
+			Data: "cmd:/" + command,
+		})
+		if len(row) == 2 {
+			rows = append(rows, row)
+			row = nil
 		}
 	}
-	result := b.String()
-	for strings.Contains(result, "__") {
-		result = strings.ReplaceAll(result, "__", "_")
+	if len(row) > 0 {
+		rows = append(rows, row)
 	}
-	result = strings.Trim(result, "_")
-	if len(result) == 0 || result[0] < 'a' || result[0] > 'z' {
+	return rows
+}
+
+func truncateButtonLabel(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if max <= 0 {
 		return ""
 	}
-	if len(result) > 32 {
-		result = result[:32]
+	r := []rune(s)
+	if len(r) <= max {
+		return s
 	}
-	return result
+	if max == 1 {
+		return string(r[:1])
+	}
+	return string(r[:max-1]) + "…"
+}
+
+func displayCommandForPlatform(p Platform, command string) string {
+	if sanitizer, ok := p.(CommandNameSanitizer); ok {
+		if sanitized := sanitizer.SanitizeCommandName(command); sanitized != "" {
+			return sanitized
+		}
+	}
+	return command
 }
 
 // ── /config command ──────────────────────────────────────────

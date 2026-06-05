@@ -294,6 +294,46 @@ func (p *stubInlineButtonPlatform) SendWithButtons(_ context.Context, _ any, con
 	return nil
 }
 
+type commandAwarePlatform struct {
+	stubPlatformEngine
+	menuLimit int
+}
+
+func (p *commandAwarePlatform) SanitizeCommandName(cmd string) string {
+	cmd = strings.ToLower(cmd)
+	var b strings.Builder
+	for _, c := range cmd {
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+			b.WriteRune(c)
+		default:
+			b.WriteByte('_')
+		}
+	}
+	result := b.String()
+	for strings.Contains(result, "__") {
+		result = strings.ReplaceAll(result, "__", "_")
+	}
+	result = strings.Trim(result, "_")
+	if len(result) == 0 || result[0] < 'a' || result[0] > 'z' {
+		return ""
+	}
+	return result
+}
+
+func (p *commandAwarePlatform) CommandMenuLimit() int { return p.menuLimit }
+
+type commandAwareInlineButtonPlatform struct {
+	stubInlineButtonPlatform
+	menuLimit int
+}
+
+func (p *commandAwareInlineButtonPlatform) SanitizeCommandName(cmd string) string {
+	return (&commandAwarePlatform{}).SanitizeCommandName(cmd)
+}
+
+func (p *commandAwareInlineButtonPlatform) CommandMenuLimit() int { return p.menuLimit }
+
 type stubCardPlatform struct {
 	stubPlatformEngine
 	mu             sync.Mutex
@@ -5229,7 +5269,7 @@ func TestCmdSkills_UsesLegacyTextOnPlatformWithoutCardSupport(t *testing.T) {
 	}
 	e.skills.SetDirs([]string{temp})
 
-	e.cmdSkills(p, &Message{SessionKey: "test:user1", ReplyCtx: "ctx"})
+	e.cmdSkills(p, &Message{SessionKey: "test:user1", ReplyCtx: "ctx"}, nil)
 
 	if len(p.sent) != 1 {
 		t.Fatalf("sent messages = %d, want 1", len(p.sent))
@@ -5242,8 +5282,8 @@ func TestCmdSkills_UsesLegacyTextOnPlatformWithoutCardSupport(t *testing.T) {
 	}
 }
 
-func TestCmdSkills_UsesTelegramSafeNamesOnTelegramPlatform(t *testing.T) {
-	p := &stubPlatformEngine{n: "telegram"}
+func TestCmdSkills_UsesSanitizedNamesForCommandAwarePlatform(t *testing.T) {
+	p := &commandAwarePlatform{stubPlatformEngine: stubPlatformEngine{n: "chat"}, menuLimit: 100}
 	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
 	temp := t.TempDir()
 	skillDir := temp + "/telegram-codex-bot"
@@ -5255,21 +5295,22 @@ func TestCmdSkills_UsesTelegramSafeNamesOnTelegramPlatform(t *testing.T) {
 	}
 	e.skills.SetDirs([]string{temp})
 
-	e.cmdSkills(p, &Message{SessionKey: "telegram:user1", ReplyCtx: "ctx"})
+	e.cmdSkills(p, &Message{SessionKey: "telegram:user1", ReplyCtx: "ctx"}, nil)
 
 	if len(p.sent) != 1 {
 		t.Fatalf("sent messages = %d, want 1", len(p.sent))
 	}
 	if !strings.Contains(p.sent[0], "/telegram_codex_bot") {
-		t.Fatalf("skills text = %q, want Telegram-safe skill command", p.sent[0])
+		t.Fatalf("skills text = %q, want platform-safe skill command", p.sent[0])
 	}
 	if strings.Contains(p.sent[0], "/telegram-codex-bot") {
 		t.Fatalf("skills text = %q, should not show raw hyphenated command", p.sent[0])
 	}
 }
 
-func TestMenuCommandsForPlatform_TelegramOmitsAllSkillsWhenMenuWouldOverflow(t *testing.T) {
+func TestMenuCommandsForPlatform_OmitsAllSkillsWhenMenuWouldOverflow(t *testing.T) {
 	e := NewEngine("test", &stubAgent{}, nil, "", LangEnglish)
+	p := &commandAwarePlatform{stubPlatformEngine: stubPlatformEngine{n: "chat"}, menuLimit: 30}
 	temp := t.TempDir()
 	for i := 0; i < 80; i++ {
 		name := fmt.Sprintf("skill-%02d", i)
@@ -5283,10 +5324,10 @@ func TestMenuCommandsForPlatform_TelegramOmitsAllSkillsWhenMenuWouldOverflow(t *
 	}
 	e.skills.SetDirs([]string{temp})
 
-	commands, skillsOmitted := e.menuCommandsForPlatform("telegram")
+	commands, skillsOmitted := e.menuCommandsForPlatform(p)
 
 	if !skillsOmitted {
-		t.Fatalf("expected Telegram menu planner to omit skill commands when command menu overflows")
+		t.Fatalf("expected platform menu planner to omit skill commands when command menu overflows")
 	}
 	for _, cmd := range commands {
 		if cmd.IsSkill {
@@ -5295,8 +5336,8 @@ func TestMenuCommandsForPlatform_TelegramOmitsAllSkillsWhenMenuWouldOverflow(t *
 	}
 }
 
-func TestCmdSkills_TelegramShowsManualInvocationHintWhenSkillsAreOmittedFromMenu(t *testing.T) {
-	p := &stubPlatformEngine{n: "telegram"}
+func TestCmdSkills_ShowsManualInvocationHintWhenSkillsAreOmittedFromMenu(t *testing.T) {
+	p := &commandAwarePlatform{stubPlatformEngine: stubPlatformEngine{n: "chat"}, menuLimit: 30}
 	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
 	temp := t.TempDir()
 	for i := 0; i < 80; i++ {
@@ -5311,13 +5352,111 @@ func TestCmdSkills_TelegramShowsManualInvocationHintWhenSkillsAreOmittedFromMenu
 	}
 	e.skills.SetDirs([]string{temp})
 
-	e.cmdSkills(p, &Message{SessionKey: "telegram:user1", ReplyCtx: "ctx"})
+	e.cmdSkills(p, &Message{SessionKey: "telegram:user1", ReplyCtx: "ctx"}, nil)
 
 	if len(p.sent) != 1 {
 		t.Fatalf("sent messages = %d, want 1", len(p.sent))
 	}
 	if !strings.Contains(p.sent[0], "command menu is full") {
-		t.Fatalf("skills text = %q, want Telegram overflow hint", p.sent[0])
+		t.Fatalf("skills text = %q, want overflow hint", p.sent[0])
+	}
+}
+
+func TestCmdSkills_InlineButtonsInvokeSanitizedSkills(t *testing.T) {
+	p := &commandAwareInlineButtonPlatform{
+		stubInlineButtonPlatform: stubInlineButtonPlatform{stubPlatformEngine: stubPlatformEngine{n: "chat"}},
+		menuLimit:                100,
+	}
+	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	temp := t.TempDir()
+	for _, name := range []string{"telegram-codex-bot", "obsidian-plugin-quality-workflow"} {
+		skillDir := filepath.Join(temp, name)
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			t.Fatalf("mkdir skill dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\ndescription: Demo skill\n---\nDo demo"), 0o644); err != nil {
+			t.Fatalf("write skill file: %v", err)
+		}
+	}
+	e.skills.SetDirs([]string{temp})
+
+	e.cmdSkills(p, &Message{SessionKey: "telegram:user1", ReplyCtx: "ctx"}, nil)
+
+	if !strings.Contains(p.buttonContent, "/telegram_codex_bot") {
+		t.Fatalf("skills text = %q, want platform-safe command", p.buttonContent)
+	}
+	foundShort := false
+	foundLong := false
+	for _, row := range p.buttonRows {
+		for _, btn := range row {
+			if btn.Data == "cmd:/telegram_codex_bot" {
+				foundShort = true
+			}
+			if btn.Data == "cmd:/obsidian_plugin_quality_workflow" {
+				foundLong = true
+			}
+		}
+	}
+	if !foundShort {
+		t.Fatalf("button rows = %#v, want sanitized skill callback", p.buttonRows)
+	}
+	if !foundLong {
+		t.Fatalf("button rows = %#v, want long skill name kept intact", p.buttonRows)
+	}
+}
+
+func TestCmdSkills_InlineButtonsPageThroughSkills(t *testing.T) {
+	p := &commandAwareInlineButtonPlatform{
+		stubInlineButtonPlatform: stubInlineButtonPlatform{stubPlatformEngine: stubPlatformEngine{n: "chat"}},
+		menuLimit:                100,
+	}
+	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	temp := t.TempDir()
+	for i := 0; i < defaultSkillsPageSize+1; i++ {
+		name := fmt.Sprintf("skill-%02d", i)
+		skillDir := filepath.Join(temp, name)
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			t.Fatalf("mkdir skill dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("---\ndescription: Demo skill\n---\nDo demo"), 0o644); err != nil {
+			t.Fatalf("write skill file: %v", err)
+		}
+	}
+	e.skills.SetDirs([]string{temp})
+
+	e.cmdSkills(p, &Message{SessionKey: "telegram:user1", ReplyCtx: "ctx"}, nil)
+
+	hasNext := false
+	for _, row := range p.buttonRows {
+		for _, btn := range row {
+			if btn.Data == "cmd:/skills 2" {
+				hasNext = true
+			}
+		}
+	}
+	if !hasNext {
+		t.Fatalf("button rows = %#v, want next-page callback", p.buttonRows)
+	}
+
+	e.cmdSkills(p, &Message{SessionKey: "telegram:user1", ReplyCtx: "ctx"}, []string{"2"})
+
+	hasPrev := false
+	hasSecondPageSkill := false
+	for _, row := range p.buttonRows {
+		for _, btn := range row {
+			if btn.Data == "cmd:/skills 1" {
+				hasPrev = true
+			}
+			if btn.Data == "cmd:/skill_12" {
+				hasSecondPageSkill = true
+			}
+		}
+	}
+	if !hasPrev {
+		t.Fatalf("button rows = %#v, want prev-page callback", p.buttonRows)
+	}
+	if !hasSecondPageSkill {
+		t.Fatalf("button rows = %#v, want page-2 skill callback", p.buttonRows)
 	}
 }
 

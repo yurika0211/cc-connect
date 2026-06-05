@@ -525,6 +525,19 @@ type BotCommandInfo struct {
 	IsSkill     bool   // whether this entry comes from a skill
 }
 
+// CommandNameSanitizer is an optional interface for platforms whose native
+// command names have stricter rules than cc-connect skill/custom-command names.
+type CommandNameSanitizer interface {
+	SanitizeCommandName(command string) string
+}
+
+// CommandMenuLimiter is an optional interface for platforms with a native menu
+// size limit. If the full menu is too large, the engine keeps non-skill commands
+// visible and leaves skills invokable by text or inline buttons.
+type CommandMenuLimiter interface {
+	CommandMenuLimit() int
+}
+
 // CommandRegistrar is an optional interface for platforms that support
 // registering commands to the platform's native menu (e.g. Telegram's setMyCommands).
 type CommandRegistrar interface {
