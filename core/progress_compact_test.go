@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -143,6 +144,40 @@ func TestCompactProgressWriter_UsesReplyContextHints(t *testing.T) {
 	}
 	if parsed.State != ProgressCardStateCompleted {
 		t.Fatalf("state = %q, want %q", parsed.State, ProgressCardStateCompleted)
+	}
+}
+
+func TestCompactProgressWriter_PayloadKeepsCompleteTrace(t *testing.T) {
+	p := &stubCompactProgressPlatform{
+		stubPlatformEngine: stubPlatformEngine{n: "telegram"},
+		style:              "card",
+		supportPayload:     true,
+	}
+	w := newCompactProgressWriter(context.Background(), p, "ctx", "codex", LangEnglish, nil)
+
+	for i := 1; i <= 12; i++ {
+		text := fmt.Sprintf("trace step %02d", i)
+		if !w.AppendEvent(ProgressEntryThinking, text, "", text) {
+			t.Fatalf("AppendEvent(%d) = false, want true", i)
+		}
+	}
+
+	edits := p.getPreviewEdits()
+	if len(edits) == 0 {
+		t.Fatal("expected progress updates after initial preview")
+	}
+	payload, ok := ParseProgressCardPayload(edits[len(edits)-1])
+	if !ok {
+		t.Fatalf("ParseProgressCardPayload() failed for %q", edits[len(edits)-1])
+	}
+	if payload.Truncated {
+		t.Fatal("payload.Truncated = true, want false for structured payload targets")
+	}
+	if len(payload.Items) != 12 {
+		t.Fatalf("payload items = %d, want complete 12-item trace", len(payload.Items))
+	}
+	if payload.Items[0].Text != "trace step 01" || payload.Items[11].Text != "trace step 12" {
+		t.Fatalf("payload kept wrong trace range: first=%q last=%q", payload.Items[0].Text, payload.Items[11].Text)
 	}
 }
 

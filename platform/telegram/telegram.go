@@ -112,6 +112,7 @@ type Platform struct {
 	enableReactions       bool
 	httpClient            *http.Client
 
+	progressStyle         string
 	mu                  sync.RWMutex
 	bot                 telegramBot
 	selfUser            *models.User
@@ -162,13 +163,36 @@ func New(opts map[string]any) (core.Platform, error) {
 	groupReplyAll, _ := opts["group_reply_all"].(bool)
 	shareSessionInChannel, _ := opts["share_session_in_channel"].(bool)
 	enableReactions, _ := opts["enable_reactions"].(bool)
-	return &Platform{token: token, allowFrom: allowFrom, groupReplyAll: groupReplyAll, shareSessionInChannel: shareSessionInChannel, enableReactions: enableReactions, httpClient: httpClient}, nil
+	progressStyle := "card"
+	if v, ok := opts["progress_style"].(string); ok {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "", "card":
+			progressStyle = "card"
+		case "compact", "legacy":
+			progressStyle = strings.ToLower(strings.TrimSpace(v))
+		default:
+			return nil, fmt.Errorf("telegram: invalid progress_style %q (want legacy, compact, or card)", v)
+		}
+	}
+	return &Platform{
+		token:                 token,
+		allowFrom:             allowFrom,
+		groupReplyAll:         groupReplyAll,
+		shareSessionInChannel: shareSessionInChannel,
+		enableReactions:       enableReactions,
+		progressStyle:         progressStyle,
+		httpClient:            httpClient,
+	}, nil
 }
 
 func (p *Platform) Name() string { return "telegram" }
 
 func (p *Platform) Start(handler core.MessageHandler) error {
 	p.mu.Lock()
+
+func (p *Platform) ProgressStyle() string { return p.progressStyle }
+
+func (p *Platform) SupportsProgressCardPayload() bool { return p.progressStyle == "card" }
 	defer p.mu.Unlock()
 
 	if p.stopping {
@@ -957,12 +981,12 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 		return err
 	}
 
-	html := core.MarkdownToSimpleHTML(content)
+	rendered := renderTelegramContent(content)
 	params := &tgbot.SendMessageParams{
 		ChatID:          rc.chatID,
 		MessageThreadID: rc.threadID,
-		Text:            html,
-		ParseMode:       models.ParseModeHTML,
+		Text:            rendered.text,
+		ParseMode:       rendered.parseMode,
 		ReplyParameters: &models.ReplyParameters{MessageID: rc.messageID},
 	}
 
@@ -971,10 +995,10 @@ func (p *Platform) Reply(ctx context.Context, rctx any, content string) error {
 			slog.Warn("telegram: HTML rejected by Telegram, sending as plain text",
 				"method", "Reply",
 				"error", err.Error(),
-				"html_prefix", truncateForLog(html, 200),
-				"html_len", len(html),
+				"html_prefix", truncateForLog(rendered.text, 200),
+				"html_len", len(rendered.text),
 			)
-			params.Text = content
+			params.Text = rendered.fallback
 			params.ParseMode = ""
 			_, err = bot.SendMessage(ctx, params)
 		}
@@ -996,12 +1020,12 @@ func (p *Platform) Send(ctx context.Context, rctx any, content string) error {
 		return err
 	}
 
-	html := core.MarkdownToSimpleHTML(content)
+	rendered := renderTelegramContent(content)
 	params := &tgbot.SendMessageParams{
 		ChatID:          rc.chatID,
 		MessageThreadID: rc.threadID,
-		Text:            html,
-		ParseMode:       models.ParseModeHTML,
+		Text:            rendered.text,
+		ParseMode:       rendered.parseMode,
 	}
 
 	if _, err := bot.SendMessage(ctx, params); err != nil {
@@ -1009,10 +1033,10 @@ func (p *Platform) Send(ctx context.Context, rctx any, content string) error {
 			slog.Warn("telegram: HTML rejected by Telegram, sending as plain text",
 				"method", "Send",
 				"error", err.Error(),
-				"html_prefix", truncateForLog(html, 200),
-				"html_len", len(html),
+				"html_prefix", truncateForLog(rendered.text, 200),
+				"html_len", len(rendered.text),
 			)
-			params.Text = content
+			params.Text = rendered.fallback
 			params.ParseMode = ""
 			_, err = bot.SendMessage(ctx, params)
 		}
@@ -1182,12 +1206,12 @@ func (p *Platform) SendWithButtons(ctx context.Context, rctx any, content string
 		rows = append(rows, btns)
 	}
 
-	html := core.MarkdownToSimpleHTML(content)
+	rendered := renderTelegramContent(content)
 	params := &tgbot.SendMessageParams{
 		ChatID:          rc.chatID,
 		MessageThreadID: rc.threadID,
-		Text:            html,
-		ParseMode:       models.ParseModeHTML,
+		Text:            rendered.text,
+		ParseMode:       rendered.parseMode,
 		ReplyMarkup:     &models.InlineKeyboardMarkup{InlineKeyboard: rows},
 	}
 
@@ -1196,10 +1220,10 @@ func (p *Platform) SendWithButtons(ctx context.Context, rctx any, content string
 			slog.Warn("telegram: HTML rejected by Telegram, sending as plain text",
 				"method", "SendWithButtons",
 				"error", err.Error(),
-				"html_prefix", truncateForLog(html, 200),
-				"html_len", len(html),
+				"html_prefix", truncateForLog(rendered.text, 200),
+				"html_len", len(rendered.text),
 			)
-			params.Text = content
+			params.Text = rendered.fallback
 			params.ParseMode = ""
 			_, err = bot.SendMessage(ctx, params)
 		}
@@ -1304,12 +1328,12 @@ func (p *Platform) SendPreviewStart(ctx context.Context, rctx any, content strin
 		return nil, err
 	}
 
-	html := core.MarkdownToSimpleHTML(content)
+	rendered := renderTelegramContent(content)
 	params := &tgbot.SendMessageParams{
 		ChatID:          rc.chatID,
 		MessageThreadID: rc.threadID,
-		Text:            html,
-		ParseMode:       models.ParseModeHTML,
+		Text:            rendered.text,
+		ParseMode:       rendered.parseMode,
 	}
 
 	sent, err := bot.SendMessage(ctx, params)
@@ -1318,10 +1342,10 @@ func (p *Platform) SendPreviewStart(ctx context.Context, rctx any, content strin
 			slog.Warn("telegram: HTML rejected by Telegram, sending preview as plain text",
 				"method", "SendPreviewStart",
 				"error", err.Error(),
-				"html_prefix", truncateForLog(html, 200),
-				"html_len", len(html),
+				"html_prefix", truncateForLog(rendered.text, 200),
+				"html_len", len(rendered.text),
 			)
-			params.Text = content
+			params.Text = rendered.fallback
 			params.ParseMode = ""
 			sent, err = bot.SendMessage(ctx, params)
 		}
@@ -1343,17 +1367,17 @@ func (p *Platform) UpdateMessage(ctx context.Context, previewHandle any, content
 		return err
 	}
 
-	html := core.MarkdownToSimpleHTML(content)
+	rendered := renderTelegramContent(content)
 	slog.Debug("telegram: UpdateMessage",
-		"content_len", len(content), "html_len", len(html),
+		"content_len", len(content), "html_len", len(rendered.text),
 		"content_prefix", truncateForLog(content, 80),
-		"html_prefix", truncateForLog(html, 80))
+		"html_prefix", truncateForLog(rendered.text, 80))
 
 	params := &tgbot.EditMessageTextParams{
 		ChatID:    h.chatID,
 		MessageID: h.messageID,
-		Text:      html,
-		ParseMode: models.ParseModeHTML,
+		Text:      rendered.text,
+		ParseMode: rendered.parseMode,
 	}
 
 	if _, err := bot.EditMessageText(ctx, params); err != nil {
@@ -1366,10 +1390,10 @@ func (p *Platform) UpdateMessage(ctx context.Context, previewHandle any, content
 			slog.Warn("telegram: HTML rejected by Telegram, editing as plain text",
 				"method", "UpdateMessage",
 				"error", errMsg,
-				"html_prefix", truncateForLog(html, 200),
-				"html_len", len(html),
+				"html_prefix", truncateForLog(rendered.text, 200),
+				"html_len", len(rendered.text),
 			)
-			params.Text = content
+			params.Text = rendered.fallback
 			params.ParseMode = ""
 			if _, err2 := bot.EditMessageText(ctx, params); err2 != nil {
 				if strings.Contains(err2.Error(), "not modified") {

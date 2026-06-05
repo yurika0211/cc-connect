@@ -83,6 +83,11 @@ type stubTelegramBot struct {
 	getFileCalls         int
 	setReactionCalls     int
 
+	lastSentText      string
+	lastSentParseMode models.ParseMode
+	lastEditedText    string
+	lastEditParseMode models.ParseMode
+
 	sendErr    error
 	getFileErr error
 	file       *models.File
@@ -94,9 +99,13 @@ func newStubTelegramBot() *stubTelegramBot {
 	}
 }
 
-func (b *stubTelegramBot) SendMessage(_ context.Context, _ *tgbot.SendMessageParams) (*models.Message, error) {
+func (b *stubTelegramBot) SendMessage(_ context.Context, params *tgbot.SendMessageParams) (*models.Message, error) {
 	b.mu.Lock()
 	b.sendMessageCalls++
+	if params != nil {
+		b.lastSentText = params.Text
+		b.lastSentParseMode = params.ParseMode
+	}
 	b.mu.Unlock()
 	if b.sendErr != nil {
 		return nil, b.sendErr
@@ -154,9 +163,13 @@ func (b *stubTelegramBot) SendChatAction(_ context.Context, _ *tgbot.SendChatAct
 	return true, nil
 }
 
-func (b *stubTelegramBot) EditMessageText(_ context.Context, _ *tgbot.EditMessageTextParams) (*models.Message, error) {
+func (b *stubTelegramBot) EditMessageText(_ context.Context, params *tgbot.EditMessageTextParams) (*models.Message, error) {
 	b.mu.Lock()
 	b.editMessageTextCalls++
+	if params != nil {
+		b.lastEditedText = params.Text
+		b.lastEditParseMode = params.ParseMode
+	}
 	b.mu.Unlock()
 	if b.sendErr != nil {
 		return nil, b.sendErr
@@ -228,6 +241,18 @@ func (b *stubTelegramBot) GetFileCallCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.getFileCalls
+}
+
+func (b *stubTelegramBot) LastSentMessage() (string, models.ParseMode) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.lastSentText, b.lastSentParseMode
+}
+
+func (b *stubTelegramBot) LastEditedMessage() (string, models.ParseMode) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.lastEditedText, b.lastEditParseMode
 }
 
 func TestPlatformStart_RetriesInBackgroundUntilConnected(t *testing.T) {
@@ -476,6 +501,41 @@ func TestRetryLogMessage_DistinguishesFailureModes(t *testing.T) {
 	}
 }
 
+func TestNewAcceptsTelegramProgressStyle(t *testing.T) {
+	t.Parallel()
+
+	gotAny, err := New(map[string]any{
+		"token":          "token",
+		"progress_style": "card",
+	})
+	if err != nil {
+		t.Fatalf("New(card): %v", err)
+	}
+
+	p := gotAny.(*Platform)
+	if got := p.ProgressStyle(); got != "card" {
+		t.Fatalf("ProgressStyle() = %q, want card", got)
+	}
+	if !p.SupportsProgressCardPayload() {
+		t.Fatal("SupportsProgressCardPayload() = false, want true")
+	}
+}
+
+func TestNewRejectsInvalidTelegramProgressStyle(t *testing.T) {
+	t.Parallel()
+
+	_, err := New(map[string]any{
+		"token":          "token",
+		"progress_style": "weird",
+	})
+	if err == nil {
+		t.Fatal("expected invalid progress_style error")
+	}
+	if !strings.Contains(err.Error(), "invalid progress_style") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestExtractEntityText(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -557,6 +617,205 @@ func TestSendAudioRejectsInvalidReplyContext(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "telegram: SendAudio: invalid reply context type") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestTelegramProgressPayloadPreviewRendersTraceHTML(t *testing.T) {
+	stubBot := newStubTelegramBot()
+	p := &Platform{progressStyle: "card"}
+	p.bot = stubBot
+	p.selfUser = &models.User{ID: 1, Username: "testbot"}
+
+	payload := core.BuildProgressCardPayloadV2([]core.ProgressCardEntry{
+		{Kind: core.ProgressEntryThinking, Text: "Inspecting the request"},
+		{Kind: core.ProgressEntryToolUse, Tool: "Bash", Text: "pwd"},
+	}, false, "Codex", core.LangEnglish, core.ProgressCardStateRunning)
+
+	handle, err := p.SendPreviewStart(context.Background(), replyContext{chatID: 123}, payload)
+	if err != nil {
+		t.Fatalf("SendPreviewStart(): %v", err)
+	}
+	if handle == nil {
+		t.Fatal("SendPreviewStart() returned nil handle")
+	}
+
+	text, parseMode := stubBot.LastSentMessage()
+	if parseMode != models.ParseModeHTML {
+		t.Fatalf("parse mode = %q, want HTML", parseMode)
+	}
+	for _, want := range []string{"Reasoning Trace", "Work Trace", "Inspecting the request", "Bash", "Running | 1 tool"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("sent preview %q missing %q", text, want)
+		}
+	}
+	if strings.Contains(text, "pwd") {
+		t.Fatalf("sent preview should hide tool input details, got %q", text)
+	}
+	if strings.Count(text, "<blockquote expandable>") != 2 {
+		t.Fatalf("sent preview should use Telegram expandable blocks for both traces, got %q", text)
+	}
+	if strings.Contains(text, "<pre><code>") {
+		t.Fatalf("sent preview should not render work trace as a code card, got %q", text)
+	}
+	if strings.Contains(text, core.ProgressCardPayloadPrefix) {
+		t.Fatalf("sent preview should not expose raw payload: %q", text)
+	}
+}
+
+func TestTelegramProgressPayloadUpdateRendersToolResult(t *testing.T) {
+	stubBot := newStubTelegramBot()
+	p := &Platform{progressStyle: "card"}
+	p.bot = stubBot
+	p.selfUser = &models.User{ID: 1, Username: "testbot"}
+
+	payload := core.BuildProgressCardPayloadV2([]core.ProgressCardEntry{
+		{Kind: core.ProgressEntryThinking, Text: "Inspecting the request"},
+		{Kind: core.ProgressEntryToolUse, Tool: "Bash", Text: "pwd"},
+		{Kind: core.ProgressEntryToolResult, Tool: "Bash", Text: "/workspace", Status: "completed"},
+	}, false, "Codex", core.LangEnglish, core.ProgressCardStateCompleted)
+
+	err := p.UpdateMessage(context.Background(), &telegramPreviewHandle{chatID: 123, messageID: 99}, payload)
+	if err != nil {
+		t.Fatalf("UpdateMessage(): %v", err)
+	}
+
+	text, parseMode := stubBot.LastEditedMessage()
+	if parseMode != models.ParseModeHTML {
+		t.Fatalf("parse mode = %q, want HTML", parseMode)
+	}
+	for _, want := range []string{"Reasoning Trace", "Work Trace", "Bash", "Done | 1 tool"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("edited preview %q missing %q", text, want)
+		}
+	}
+	for _, hidden := range []string{"pwd", "/workspace", "completed"} {
+		if strings.Contains(text, hidden) {
+			t.Fatalf("edited preview should hide tool detail %q, got %q", hidden, text)
+		}
+	}
+	if strings.Count(text, "<blockquote expandable>") != 2 {
+		t.Fatalf("edited preview should use Telegram expandable blocks for both traces, got %q", text)
+	}
+	if strings.Contains(text, core.ProgressCardPayloadPrefix) {
+		t.Fatalf("edited preview should not expose raw payload: %q", text)
+	}
+}
+
+func TestTelegramProgressPayloadRendersCompleteExpandableTrace(t *testing.T) {
+	var items []core.ProgressCardEntry
+	for i := 1; i <= 8; i++ {
+		items = append(items, core.ProgressCardEntry{
+			Kind: core.ProgressEntryThinking,
+			Text: fmt.Sprintf("planning step %02d\nwith detail line %02d", i, i),
+		})
+		items = append(items, core.ProgressCardEntry{
+			Kind: core.ProgressEntryToolUse,
+			Tool: fmt.Sprintf("Tool-%02d", i),
+			Text: fmt.Sprintf("echo tool-%02d\nprintf detail-%02d", i, i),
+		})
+		items = append(items, core.ProgressCardEntry{
+			Kind:   core.ProgressEntryToolResult,
+			Tool:   fmt.Sprintf("Tool-%02d", i),
+			Text:   fmt.Sprintf("tool result %02d\nsecond line %02d", i, i),
+			Status: "completed",
+		})
+	}
+	payload := core.BuildProgressCardPayloadV2(items, false, "Codex", core.LangEnglish, core.ProgressCardStateCompleted)
+
+	rendered := renderTelegramContent(payload)
+	if rendered.parseMode != models.ParseModeHTML {
+		t.Fatalf("parse mode = %q, want HTML", rendered.parseMode)
+	}
+	if strings.Count(rendered.text, "<blockquote expandable>") != 2 {
+		t.Fatalf("expected two expandable blocks, got %q", rendered.text)
+	}
+	for _, want := range []string{
+		"planning step 01",
+		"planning step 08",
+		"with detail line 08",
+		"Tool-01 → Tool-02",
+		"Tool-07 → Tool-08",
+	} {
+		if !strings.Contains(rendered.text, want) {
+			t.Fatalf("rendered trace missing %q: %q", want, rendered.text)
+		}
+	}
+	if strings.Contains(rendered.text, "Tool-01\nTool-02") {
+		t.Fatalf("rendered trace should keep tools on one arrow chain, got %q", rendered.text)
+	}
+	for _, hidden := range []string{
+		"echo tool-01",
+		"echo tool-08",
+		"printf detail-08",
+		"tool result 01",
+		"tool result 08",
+		"second line 08",
+		"completed",
+	} {
+		if strings.Contains(rendered.text, hidden) {
+			t.Fatalf("rendered trace should hide tool detail %q, got %q", hidden, rendered.text)
+		}
+	}
+	if strings.Contains(rendered.text, "...") {
+		t.Fatalf("rendered trace should not locally truncate, got %q", rendered.text)
+	}
+}
+
+func TestTelegramProgressPayloadFitsMessageLimit(t *testing.T) {
+	var items []core.ProgressCardEntry
+	for i := 1; i <= 80; i++ {
+		items = append(items, core.ProgressCardEntry{
+			Kind: core.ProgressEntryThinking,
+			Text: fmt.Sprintf("reasoning step %03d %s", i, strings.Repeat("detail ", 30)),
+		})
+		items = append(items, core.ProgressCardEntry{
+			Kind: core.ProgressEntryToolUse,
+			Tool: fmt.Sprintf("VeryLongToolName-%03d-%s", i, strings.Repeat("x", 160)),
+			Text: fmt.Sprintf("secret input %03d %s", i, strings.Repeat("payload ", 40)),
+		})
+		items = append(items, core.ProgressCardEntry{
+			Kind:   core.ProgressEntryToolResult,
+			Tool:   fmt.Sprintf("VeryLongToolName-%03d-%s", i, strings.Repeat("x", 160)),
+			Text:   fmt.Sprintf("secret result %03d %s", i, strings.Repeat("result ", 40)),
+			Status: "completed",
+		})
+	}
+	payload := core.BuildProgressCardPayloadV2(items, false, "Codex", core.LangEnglish, core.ProgressCardStateRunning)
+
+	rendered := renderTelegramContent(payload)
+	if rendered.parseMode != models.ParseModeHTML {
+		t.Fatalf("parse mode = %q, want HTML", rendered.parseMode)
+	}
+	if got := len([]rune(rendered.text)); got > telegramProgressMaxRunes {
+		t.Fatalf("rendered progress runes = %d, want <= %d", got, telegramProgressMaxRunes)
+	}
+	if strings.Count(rendered.text, "<blockquote expandable>") != 2 {
+		t.Fatalf("expected two expandable blocks, got %q", rendered.text)
+	}
+	for _, want := range []string{
+		"Reasoning Trace",
+		"Work Trace",
+		"earlier reasoning omitted",
+		"earlier tools omitted",
+		" → ",
+		"Running | 80 tools",
+	} {
+		if !strings.Contains(rendered.text, want) {
+			t.Fatalf("rendered trace missing %q: %q", want, rendered.text)
+		}
+	}
+	if strings.Contains(rendered.text, "\nVeryLongToolName") {
+		t.Fatalf("rendered trace should not place each tool on a new line, got %q", rendered.text)
+	}
+	for _, hidden := range []string{
+		"secret input",
+		"secret result",
+		"completed",
+		strings.Repeat("x", 160),
+	} {
+		if strings.Contains(rendered.text, hidden) {
+			t.Fatalf("rendered trace should hide over-limit tool detail %q, got %q", hidden, rendered.text)
+		}
 	}
 }
 

@@ -324,6 +324,7 @@ func newCompactProgressWriter(ctx context.Context, p Platform, replyCtx any, age
 	if w.style == progressStyleCard {
 		if progressCardPayloadForTarget(p, replyCtx) {
 			w.usePayload = true
+			w.maxEntries = 0
 		}
 	}
 	slog.Debug("progress writer enabled", "platform", p.Name(), "style", w.style, "use_payload", w.usePayload)
