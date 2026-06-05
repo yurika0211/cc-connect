@@ -1011,6 +1011,8 @@ app_secret = "your-feishu-app-secret"
 #
 # [projects.platforms.options]
 # token = "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11"
+# progress_style = "card"  # legacy | compact | card; Telegram default is card
+#                           # card = one editable progress message with expandable reasoning/tool traces
 # allow_from = "*"  # Allowed Telegram user IDs, e.g. "123456789,987654321"; "*" = all
 #                   # 允许的 Telegram 用户 ID，如 "123456789,987654321"；"*" 表示所有
 # group_reply_all = false  # If true, respond to ALL group messages without @mention / 设为 true 群聊无需 @ 也响应
@@ -1380,6 +1382,8 @@ app_secret = "your-feishu-app-secret"
 #
 # [projects.platforms.options]
 # token = "your-telegram-bot-token"
+# progress_style = "card"  # legacy | compact | card; Telegram default is card
+#                           # card = one editable progress message with expandable reasoning/tool traces
 
 # QQ (via NapCat / OneBot v11) (uncomment to enable / 取消注释以启用)
 # Requires a OneBot v11 implementation running alongside your QQ client:

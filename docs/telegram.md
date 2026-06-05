@@ -80,6 +80,9 @@ type = "telegram"
 
 [projects.platforms.options]
 token = "1234567890:ABCdefGHIjklMNOpqrsTUVwxyz-123456"
+# Progress rendering style: legacy | compact | card.
+# card is the Telegram default and shows one editable progress message.
+# progress_style = "card"
 
 # ── Platform-level settings ─────────────────────────────────
 # allow_from: who can use this bot.
@@ -191,6 +194,38 @@ Telegram topics include a `message_thread_id`. cc-connect uses that thread ID
 as part of the Telegram session key, so each topic has its own independent
 conversation context. This applies to forum topics in groups and private chat
 topics when Telegram includes `message_thread_id`.
+
+---
+
+## Telegram-Specific Features
+
+### Progress Display
+
+Telegram supports three progress rendering styles:
+
+```toml
+[projects.platforms.options]
+progress_style = "card"  # legacy | compact | card
+```
+
+- `card` (default) renders reasoning and tool progress into one editable Telegram message with expandable trace blocks.
+- `compact` keeps progress in one editable plain-text message.
+- `legacy` keeps the older multi-message progress flow.
+
+The final agent answer is still sent as a normal Telegram message.
+
+### Skill Buttons
+
+The `/skills` command shows Telegram-safe skill command names and inline buttons.
+Skill names that contain dashes or other unsupported characters are displayed
+with Telegram-safe underscores, such as `/obsidian_plugin_quality_workflow`.
+
+When there are many skills, `/skills` is paginated. Use the inline previous/next
+buttons or send `/skills 2`, `/skills 3`, and so on.
+
+Telegram's bot command menu is limited to 100 commands. If the menu would be
+full, cc-connect keeps core commands in the menu and leaves skills available
+through `/skills` and manual `/skill_name` invocation.
 
 ---
 
