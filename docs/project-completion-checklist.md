@@ -18,6 +18,8 @@ skill-pagination, CI split, and OpenCode model-refresh changes.
 - [x] Add Windows exclusive instance locking with PID-based `--force` termination.
 - [x] Add release notes for Telegram progress cards, skill pagination, chat allowlisting, CI split, OpenCode refresh, and Windows locking.
 - [x] Document `progress_style` for Telegram, Discord, and Feishu/Lark.
+- [x] Make Discord thread isolation respect `share_session_in_channel=false` by keying thread sessions per user.
+- [x] Consolidate Feishu/Lark session-key derivation helpers and document thread/root card-action behavior with tests.
 
 ## Verification
 
@@ -27,14 +29,14 @@ skill-pagination, CI split, and OpenCode model-refresh changes.
 - [x] `TMPDIR=$PWD/.tmp/cgo GOTMPDIR=$PWD/.tmp/go-build GOCACHE=$PWD/.tmp/go-cache go test -parallel=4 -race ./...`
 - [x] `GOTMPDIR=$PWD/.tmp/go-build GOCACHE=$PWD/.tmp/go-cache make test-release-local`
 - [x] `GOOS=windows GOARCH=amd64 go test -c -o .tmp/instance_lock_windows.test.exe cmd/cc-connect/instance_lock_windows.go cmd/cc-connect/instance_lock_windows_test.go`
+- [x] `TMPDIR=$PWD/.tmp/cgo GOPATH=$PWD/.tmp/go-path GOMODCACHE=$PWD/.tmp/go-mod GOTMPDIR=$PWD/.tmp/go-build GOCACHE=$PWD/.tmp/go-cache go test ./platform/discord`
+- [x] `TMPDIR=$PWD/.tmp/cgo GOPATH=$PWD/.tmp/go-path GOMODCACHE=$PWD/.tmp/go-mod GOTMPDIR=$PWD/.tmp/go-build GOCACHE=$PWD/.tmp/go-cache go test ./platform/feishu`
 - [ ] `GOOS=windows GOARCH=amd64 go test ./cmd/cc-connect` (blocked locally by low disk space while compiling Windows dependencies)
 - [ ] Manual Telegram smoke test for progress cards, `/skills` pagination, `allow_from`, and `allow_chat`.
 
 ## Remaining Work
 
 - [ ] Validate the split CI workflow on GitHub Actions after pushing the branch.
-- [ ] Decide whether Discord thread isolation should separate users inside one Discord thread when `share_session_in_channel=false`.
-- [ ] Revisit Feishu/Lark session-key derivation and reply-thread behavior so thread/root handling has one clear code path.
 
 ## Local Notes
 
