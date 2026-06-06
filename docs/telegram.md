@@ -90,6 +90,12 @@ token = "1234567890:ABCdefGHIjklMNOpqrsTUVwxyz-123456"
 #   "*" → same as not set, but explicit (no WARN).
 #   "id1,id2" → only these Telegram user IDs can interact with the bot.
 # allow_from = "123456789"
+#
+# allow_chat: which Telegram chats/topics can use this bot.
+#   Not set or "*" → all chats are permitted.
+#   "123,-100456" → only those chat IDs are permitted.
+#   "-100456:55" → only topic 55 in chat -100456 is permitted.
+# allow_chat = "-100456,-100456:55"
 ```
 
 > **Common mistake:** `admin_from` goes under `[[projects]]` (project level), NOT inside `[projects.platforms.options]`. If placed in the wrong section, it will be silently ignored.
@@ -112,14 +118,26 @@ https://api.telegram.org/bot{{TOKEN}}/getUpdates
 ```
 
 3. Find the `chat.id` field in the returned JSON
+4. Set `allow_chat` to that ID if you want to restrict the bot to that chat
 
 ### 3.2 Get a Group Chat ID
 
 1. Add the bot to a group
 2. Send a message mentioning @your_bot in the group
 3. Check the `getUpdates` URL — group Chat IDs are usually negative numbers
+4. Set `allow_chat` to that negative ID to restrict the bot to the group
 
-> Note: Chat ID whitelisting is planned for a future release.
+### 3.3 Restrict a Forum Topic
+
+Telegram forum topics include `message_thread_id`. To restrict the bot to a
+single topic, combine the chat ID and thread ID:
+
+```toml
+[projects.platforms.options]
+allow_chat = "-1004567890123:55"
+```
+
+Use a plain chat ID, such as `-1004567890123`, to allow all topics in that chat.
 
 ---
 

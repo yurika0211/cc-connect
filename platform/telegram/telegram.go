@@ -109,6 +109,7 @@ type botFactory func(token string, onUpdate func(context.Context, *models.Update
 type Platform struct {
 	token                 string
 	allowFrom             string
+	allowChat             string
 	groupReplyAll         bool
 	shareSessionInChannel bool
 	enableReactions       bool
@@ -143,6 +144,7 @@ func New(opts map[string]any) (core.Platform, error) {
 	}
 	allowFrom, _ := opts["allow_from"].(string)
 	core.CheckAllowFrom("telegram", allowFrom)
+	allowChat, _ := opts["allow_chat"].(string)
 
 	// Build HTTP client with optional proxy support.
 	// Timeout must exceed the server-side long-poll duration (pollTimeout − 1s = 59s)
@@ -179,6 +181,7 @@ func New(opts map[string]any) (core.Platform, error) {
 	return &Platform{
 		token:                 token,
 		allowFrom:             allowFrom,
+		allowChat:             allowChat,
 		groupReplyAll:         groupReplyAll,
 		shareSessionInChannel: shareSessionInChannel,
 		enableReactions:       enableReactions,
@@ -394,6 +397,10 @@ func (p *Platform) handleMessage(ctx context.Context, msg *models.Message) {
 	threadID := 0
 	if msg.Chat.IsForum || !isGroup {
 		threadID = msg.MessageThreadID
+	}
+	if !telegramAllowChat(p.allowChat, msg.Chat.ID, threadID) {
+		slog.Debug("telegram: message from unauthorized chat", "chat", msg.Chat.ID, "thread", threadID)
+		return
 	}
 	sessionKey := p.buildSessionKey(msg.Chat.ID, threadID, msg.From.ID)
 	channelKey := buildChannelKey(msg.Chat.ID, threadID)
@@ -615,6 +622,26 @@ func buildChannelKey(chatID int64, threadID int) string {
 	return strconv.FormatInt(chatID, 10)
 }
 
+func telegramAllowChat(allowChat string, chatID int64, threadID int) bool {
+	allowChat = strings.TrimSpace(allowChat)
+	if allowChat == "" || allowChat == "*" {
+		return true
+	}
+
+	chatKey := strconv.FormatInt(chatID, 10)
+	threadKey := fmt.Sprintf("%s:%d", chatKey, threadID)
+	for _, raw := range strings.Split(allowChat, ",") {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if id == "*" || id == chatKey || (threadID != 0 && id == threadKey) {
+			return true
+		}
+	}
+	return false
+}
+
 func stripBotMention(text, botName string) string {
 	if botName == "" {
 		return text
@@ -765,6 +792,19 @@ func (p *Platform) handleCallbackQuery(ctx context.Context, cb *models.CallbackQ
 		return
 	}
 
+	isGroupChat := msg.Chat.Type == models.ChatTypeGroup || msg.Chat.Type == models.ChatTypeSupergroup
+	threadID := 0
+	// IsForum is not reliably present in the Chat object embedded in a CallbackQuery
+	// message. Use MessageThreadID directly: non-zero means we're in a forum topic,
+	// zero means a regular group (no topic isolation needed).
+	if !isGroupChat || msg.MessageThreadID != 0 {
+		threadID = msg.MessageThreadID
+	}
+	if !telegramAllowChat(p.allowChat, chatID, threadID) {
+		slog.Debug("telegram: callback from unauthorized chat", "chat", chatID, "thread", threadID)
+		return
+	}
+
 	// Answer the callback to clear the loading indicator
 	if _, err := bot.AnswerCallbackQuery(ctx, &tgbot.AnswerCallbackQueryParams{CallbackQueryID: cb.ID}); err != nil {
 		slog.Debug("telegram: answer callback failed", "error", err)
@@ -775,14 +815,6 @@ func (p *Platform) handleCallbackQuery(ctx context.Context, cb *models.CallbackQ
 		userName = strings.TrimSpace(cb.From.FirstName + " " + cb.From.LastName)
 	}
 
-	isGroupChat := msg.Chat.Type == models.ChatTypeGroup || msg.Chat.Type == models.ChatTypeSupergroup
-	threadID := 0
-	// IsForum is not reliably present in the Chat object embedded in a CallbackQuery
-	// message. Use MessageThreadID directly: non-zero means we're in a forum topic,
-	// zero means a regular group (no topic isolation needed).
-	if !isGroupChat || msg.MessageThreadID != 0 {
-		threadID = msg.MessageThreadID
-	}
 	sessionKey := p.buildSessionKey(chatID, threadID, cb.From.ID)
 	channelKey := buildChannelKey(chatID, threadID)
 

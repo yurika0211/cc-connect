@@ -1015,6 +1015,8 @@ app_secret = "your-feishu-app-secret"
 #                           # card = one editable progress message with expandable reasoning/tool traces
 # allow_from = "*"  # Allowed Telegram user IDs, e.g. "123456789,987654321"; "*" = all
 #                   # 允许的 Telegram 用户 ID，如 "123456789,987654321"；"*" 表示所有
+# allow_chat = "*"  # Allowed Telegram chat IDs or topic IDs, e.g. "-1001234567890,-1001234567890:55"; "*" = all
+#                   # 允许的 Telegram 聊天 ID 或话题 ID，如 "-1001234567890,-1001234567890:55"；"*" 表示所有
 # group_reply_all = false  # If true, respond to ALL group messages without @mention / 设为 true 群聊无需 @ 也响应
 # share_session_in_channel = false  # If true, all users in a group share one agent session / 群聊共享会话
 # enable_reactions = false  # If true, add ⚡ reaction to incoming messages / 设为 true 收到消息时添加 ⚡ 表情

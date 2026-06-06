@@ -237,6 +237,12 @@ func (b *stubTelegramBot) SendChatActionCallCount() int {
 	return b.sendChatActionCalls
 }
 
+func (b *stubTelegramBot) AnswerCallbackCallCount() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.answerCallbackCalls
+}
+
 func (b *stubTelegramBot) GetFileCallCount() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -985,6 +991,34 @@ func TestBuildSessionKey(t *testing.T) {
 	}
 }
 
+func TestTelegramAllowChat(t *testing.T) {
+	tests := []struct {
+		name      string
+		allowChat string
+		chatID    int64
+		threadID  int
+		want      bool
+	}{
+		{name: "empty permits all", allowChat: "", chatID: 100, want: true},
+		{name: "wildcard permits all", allowChat: "*", chatID: 100, want: true},
+		{name: "chat match", allowChat: "99,100", chatID: 100, want: true},
+		{name: "chat mismatch", allowChat: "99,101", chatID: 100, want: false},
+		{name: "topic match", allowChat: "100:55", chatID: 100, threadID: 55, want: true},
+		{name: "topic mismatch", allowChat: "100:55", chatID: 100, threadID: 56, want: false},
+		{name: "chat match permits all topics", allowChat: "100", chatID: 100, threadID: 56, want: true},
+		{name: "trims entries", allowChat: " 99 , 100:55 ", chatID: 100, threadID: 55, want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := telegramAllowChat(tt.allowChat, tt.chatID, tt.threadID)
+			if got != tt.want {
+				t.Fatalf("telegramAllowChat(%q, %d, %d) = %v, want %v", tt.allowChat, tt.chatID, tt.threadID, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestReconstructReplyCtx(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -1023,6 +1057,108 @@ func TestReconstructReplyCtx(t *testing.T) {
 				t.Fatalf("threadID = %d, want %d", rc.threadID, tt.wantThr)
 			}
 		})
+	}
+}
+
+func TestHandleMessageRespectsAllowChat(t *testing.T) {
+	called := false
+	p := &Platform{
+		token:         "token",
+		httpClient:    &http.Client{},
+		allowChat:     "200",
+		groupReplyAll: true,
+	}
+	p.handler = func(_ core.Platform, _ *core.Message) {
+		called = true
+	}
+	p.bot = newStubTelegramBot()
+	p.selfUser = &models.User{ID: 42, Username: "mybot"}
+
+	p.handleMessage(context.Background(), &models.Message{
+		ID:   10,
+		Text: "hello",
+		Date: int(time.Now().Unix()),
+		From: &models.User{ID: 7, Username: "alice"},
+		Chat: models.Chat{ID: 100, Type: models.ChatTypePrivate},
+	})
+
+	if called {
+		t.Fatal("handler called for chat outside allow_chat")
+	}
+}
+
+func TestHandleMessageAllowChatTopicMatch(t *testing.T) {
+	handled := make(chan *core.Message, 1)
+	p := &Platform{
+		token:         "token",
+		httpClient:    &http.Client{},
+		allowChat:     "100:55",
+		groupReplyAll: true,
+	}
+	p.handler = func(_ core.Platform, msg *core.Message) {
+		handled <- msg
+	}
+	p.bot = newStubTelegramBot()
+	p.selfUser = &models.User{ID: 42, Username: "mybot"}
+
+	p.handleMessage(context.Background(), &models.Message{
+		ID:              10,
+		MessageThreadID: 55,
+		Text:            "hello from topic",
+		Date:            int(time.Now().Unix()),
+		From:            &models.User{ID: 7, Username: "alice"},
+		Chat: models.Chat{
+			ID:      100,
+			Type:    models.ChatTypeSupergroup,
+			Title:   "Test Group",
+			IsForum: true,
+		},
+	})
+
+	select {
+	case got := <-handled:
+		if got.SessionKey != "telegram:100:55:7" {
+			t.Fatalf("SessionKey = %q, want %q", got.SessionKey, "telegram:100:55:7")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("message not handled")
+	}
+}
+
+func TestHandleCallbackQueryRespectsAllowChat(t *testing.T) {
+	called := false
+	stubBot := newStubTelegramBot()
+	p := &Platform{
+		token:      "token",
+		httpClient: &http.Client{},
+		allowChat:  "200",
+	}
+	p.handler = func(_ core.Platform, _ *core.Message) {
+		called = true
+	}
+	p.bot = stubBot
+	p.selfUser = &models.User{ID: 42, Username: "mybot"}
+
+	p.handleCallbackQuery(context.Background(), &models.CallbackQuery{
+		ID:   "cb1",
+		From: models.User{ID: 7, Username: "alice"},
+		Data: "perm:allow",
+		Message: models.MaybeInaccessibleMessage{
+			Type: models.MaybeInaccessibleMessageTypeMessage,
+			Message: &models.Message{
+				ID:   10,
+				Text: "permission?",
+				Date: int(time.Now().Unix()),
+				Chat: models.Chat{ID: 100, Type: models.ChatTypePrivate},
+			},
+		},
+	})
+
+	if called {
+		t.Fatal("handler called for callback outside allow_chat")
+	}
+	if got := stubBot.AnswerCallbackCallCount(); got != 0 {
+		t.Fatalf("answer callback calls = %d, want 0", got)
 	}
 }
 
