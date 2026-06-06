@@ -15,6 +15,7 @@ skill-pagination, CI split, and OpenCode model-refresh changes.
 - [x] Make OpenCode initial model refresh wait for provider/model wiring.
 - [x] Make atomic-write chmod tests skip on mounts that do not support chmod.
 - [x] Add Telegram `allow_chat` filtering for chat and forum-topic restrictions.
+- [x] Add Windows exclusive instance locking with PID-based `--force` termination.
 
 ## Verification
 
@@ -23,12 +24,13 @@ skill-pagination, CI split, and OpenCode model-refresh changes.
 - [x] `cd web && corepack pnpm build`
 - [x] `TMPDIR=$PWD/.tmp/cgo GOTMPDIR=$PWD/.tmp/go-build GOCACHE=$PWD/.tmp/go-cache go test -parallel=4 -race ./...`
 - [x] `GOTMPDIR=$PWD/.tmp/go-build GOCACHE=$PWD/.tmp/go-cache make test-release-local`
+- [x] `GOOS=windows GOARCH=amd64 go test -c -o .tmp/instance_lock_windows.test.exe cmd/cc-connect/instance_lock_windows.go cmd/cc-connect/instance_lock_windows_test.go`
+- [ ] `GOOS=windows GOARCH=amd64 go test ./cmd/cc-connect` (blocked locally by low disk space while compiling Windows dependencies)
 - [ ] Manual Telegram smoke test for progress cards, `/skills` pagination, `allow_from`, and `allow_chat`.
 
 ## Remaining Work
 
 - [ ] Validate the split CI workflow on GitHub Actions after pushing the branch.
-- [ ] Add Windows exclusive instance locking; current Windows lock file is diagnostic only.
 - [ ] Decide whether Discord thread isolation should separate users inside one Discord thread when `share_session_in_channel=false`.
 - [ ] Revisit Feishu/Lark session-key derivation and reply-thread behavior so thread/root handling has one clear code path.
 - [ ] Add release notes for Telegram progress cards, skill pagination, and chat allowlisting.
