@@ -560,48 +560,48 @@ func (p *Platform) onCardAction(event *callback.CardActionTriggerEvent) (*callba
 				},
 			}, nil
 		}
-	if p.cardNavHandler != nil {
-		done := make(chan *core.Card, 1)
-		go func() {
-			done <- p.cardNavHandler(actionVal, sessionKey)
-		}()
+		if p.cardNavHandler != nil {
+			done := make(chan *core.Card, 1)
+			go func() {
+				done <- p.cardNavHandler(actionVal, sessionKey)
+			}()
 
-		select {
-		case card := <-done:
-			if card != nil {
+			select {
+			case card := <-done:
+				if card != nil {
+					return &callback.CardActionTriggerResponse{
+						Card: &callback.Card{
+							Type: "raw",
+							Data: renderCardMap(card, sessionKey),
+						},
+					}, nil
+				}
+			case <-time.After(cardNavTimeout):
+				go func() {
+					card := <-done
+					if card == nil {
+						return
+					}
+					if refresher, ok := p.self.(core.CardRefresher); ok {
+						if err := refresher.RefreshCard(context.Background(), sessionKey, card); err != nil {
+							slog.Warn(p.tag()+": async card refresh failed", "action", actionVal, "err", err)
+						}
+					}
+				}()
 				return &callback.CardActionTriggerResponse{
-					Card: &callback.Card{
-						Type: "raw",
-						Data: renderCardMap(card, sessionKey),
+					Toast: &callback.Toast{
+						Type:    "info",
+						Content: "⏳ Loading... / 加载中...",
 					},
 				}, nil
 			}
-		case <-time.After(cardNavTimeout):
-			go func() {
-				card := <-done
-				if card == nil {
-					return
-				}
-				if refresher, ok := p.self.(core.CardRefresher); ok {
-					if err := refresher.RefreshCard(context.Background(), sessionKey, card); err != nil {
-						slog.Warn(p.tag()+": async card refresh failed", "action", actionVal, "err", err)
-					}
-				}
-			}()
-			return &callback.CardActionTriggerResponse{
-				Toast: &callback.Toast{
-					Type:    "info",
-					Content: "⏳ Loading... / 加载中...",
-				},
-			}, nil
 		}
-	}
-	if strings.HasPrefix(actionVal, "act:") {
-		slog.Debug(p.tag()+": card action produced no card update", "action", actionVal)
+		if strings.HasPrefix(actionVal, "act:") {
+			slog.Debug(p.tag()+": card action produced no card update", "action", actionVal)
+			return nil, nil
+		}
+		slog.Warn(p.tag()+": card nav returned nil, ignoring", "action", actionVal)
 		return nil, nil
-	}
-	slog.Warn(p.tag()+": card nav returned nil, ignoring", "action", actionVal)
-	return nil, nil
 	}
 
 	// perm: — permission response with in-place card update
@@ -2794,18 +2794,29 @@ func stripMentions(text string, mentions []*larkim.MentionEvent, botOpenID strin
 	return strings.TrimSpace(text)
 }
 
-// TODO: Session-key derivation and reply-thread behavior are split across multiple code paths here.
-// Should revisit thread/root handling without changing thread_isolation=false behavior.
 func (p *Platform) makeSessionKey(msg *larkim.EventMessage, chatID, userID string) string {
-	if p.threadIsolation && msg != nil && stringValue(msg.ChatType) == "group" {
-		rootID := stringValue(msg.RootId)
-		if rootID == "" {
-			rootID = stringValue(msg.MessageId)
-		}
-		if rootID != "" {
-			return fmt.Sprintf("%s:%s:root:%s", p.tag(), chatID, rootID)
-		}
+	if rootID := p.threadRootID(msg); rootID != "" {
+		return p.makeThreadSessionKey(chatID, rootID)
 	}
+	return p.makeChatSessionKey(chatID, userID)
+}
+
+func (p *Platform) threadRootID(msg *larkim.EventMessage) string {
+	if !p.threadIsolation || msg == nil || stringValue(msg.ChatType) != "group" {
+		return ""
+	}
+	rootID := stringValue(msg.RootId)
+	if rootID == "" {
+		rootID = stringValue(msg.MessageId)
+	}
+	return rootID
+}
+
+func (p *Platform) makeThreadSessionKey(chatID, rootID string) string {
+	return fmt.Sprintf("%s:%s:root:%s", p.tag(), chatID, rootID)
+}
+
+func (p *Platform) makeChatSessionKey(chatID, userID string) string {
 	if p.shareSessionInChannel {
 		return fmt.Sprintf("%s:%s", p.tag(), chatID)
 	}
@@ -2818,10 +2829,7 @@ func (p *Platform) sessionKeyFromCardAction(chatID, userID string, value map[str
 			return sessionKey
 		}
 	}
-	if p.shareSessionInChannel {
-		return fmt.Sprintf("%s:%s", p.tag(), chatID)
-	}
-	return fmt.Sprintf("%s:%s:%s", p.tag(), chatID, userID)
+	return p.makeChatSessionKey(chatID, userID)
 }
 
 func (p *Platform) shouldReplyInThread(rc replyContext) bool {

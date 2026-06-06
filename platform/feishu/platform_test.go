@@ -684,6 +684,86 @@ func TestLark_ThreadIsolationUsesRootSessionKey(t *testing.T) {
 	}
 }
 
+func TestLark_SessionKeyDerivation(t *testing.T) {
+	p := &Platform{platformName: "lark", threadIsolation: true}
+
+	groupType := "group"
+	p2pType := "p2p"
+	cases := []struct {
+		name string
+		msg  *larkim.EventMessage
+		want string
+	}{
+		{
+			name: "group reply uses root id",
+			msg:  &larkim.EventMessage{ChatType: &groupType, RootId: stringPtr("om_root"), MessageId: stringPtr("om_reply")},
+			want: "lark:oc_chat:root:om_root",
+		},
+		{
+			name: "group root uses message id",
+			msg:  &larkim.EventMessage{ChatType: &groupType, MessageId: stringPtr("om_root")},
+			want: "lark:oc_chat:root:om_root",
+		},
+		{
+			name: "p2p remains per user",
+			msg:  &larkim.EventMessage{ChatType: &p2pType, MessageId: stringPtr("om_dm")},
+			want: "lark:oc_chat:ou_user",
+		},
+		{
+			name: "missing message falls back to chat key",
+			msg:  nil,
+			want: "lark:oc_chat:ou_user",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := p.makeSessionKey(tc.msg, "oc_chat", "ou_user"); got != tc.want {
+				t.Fatalf("makeSessionKey() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLark_CardActionWithoutPayloadSessionKeyFallsBackToChatSession(t *testing.T) {
+	p, err := newPlatform("lark", lark.LarkBaseUrl, map[string]any{
+		"app_id": "cli_xxx", "app_secret": "secret", "enable_feishu_card": true, "thread_isolation": true,
+	})
+	if err != nil {
+		t.Fatalf("newPlatform(lark) error = %v", err)
+	}
+	ip := p.(*interactivePlatform)
+
+	msgCh := make(chan *core.Message, 1)
+	ip.handler = func(_ core.Platform, msg *core.Message) {
+		msgCh <- msg
+	}
+
+	_, err = ip.onCardAction(&callback.CardActionTriggerEvent{
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_test_user"},
+			Action: &callback.CallBackAction{Value: map[string]any{
+				"action": "cmd:/help",
+			}},
+			Context: &callback.Context{
+				OpenChatID:    "oc_test_chat",
+				OpenMessageID: "om_card_in_thread",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("onCardAction() error = %v", err)
+	}
+
+	select {
+	case msg := <-msgCh:
+		if msg.SessionKey != "lark:oc_test_chat:ou_test_user" {
+			t.Fatalf("SessionKey = %q, want lark:oc_test_chat:ou_test_user", msg.SessionKey)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for card action dispatch")
+	}
+}
+
 func TestLark_GroupReplyAllWithThreadIsolationUsesRootSessionKeyWithoutMention(t *testing.T) {
 	p, err := newPlatform("lark", lark.LarkBaseUrl, map[string]any{
 		"app_id": "cli_xxx", "app_secret": "secret", "enable_feishu_card": true,
