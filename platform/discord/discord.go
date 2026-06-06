@@ -47,7 +47,7 @@ type progressPlatform struct {
 type Platform struct {
 	token                      string
 	allowFrom                  string
-	guildID                    string   // optional: per-guild registration (instant) vs global (up to 1h propagation)
+	guildID                    string // optional: per-guild registration (instant) vs global (up to 1h propagation)
 	progressStyle              string
 	groupReplyAllGuilds        []string // guild IDs where groupReplyAll is active; "*" = all guilds
 	shareSessionInChannel      bool
@@ -197,9 +197,8 @@ func buildSessionKey(channelID string, userID string, shareSessionInChannel bool
 	return fmt.Sprintf("discord:%s:%s", channelID, userID)
 }
 
-// TODO: thread_isolation currently keys each Discord thread as one shared session, so share_session_in_channel=false does not further isolate users within the same thread.
-func buildThreadSessionKey(threadID string) string {
-	return fmt.Sprintf("discord:%s", threadID)
+func buildThreadSessionKey(threadID, userID string, shareSessionInChannel bool) string {
+	return buildSessionKey(threadID, userID, shareSessionInChannel)
 }
 
 func (rc replyContext) targetChannelID() string {
@@ -305,12 +304,37 @@ func standaloneThreadType(parentType discordgo.ChannelType) (discordgo.ChannelTy
 	}
 }
 
-func parseDiscordSessionKeyChannelID(sessionKey string) (string, error) {
+type discordSessionKeyParts struct {
+	channelID             string
+	userID                string
+	shareSessionInChannel bool
+}
+
+func parseDiscordSessionKey(sessionKey string) (discordSessionKeyParts, error) {
 	parts := strings.SplitN(sessionKey, ":", 3)
 	if len(parts) < 2 || parts[0] != "discord" || parts[1] == "" {
-		return "", fmt.Errorf("discord: invalid session key %q", sessionKey)
+		return discordSessionKeyParts{}, fmt.Errorf("discord: invalid session key %q", sessionKey)
 	}
-	return parts[1], nil
+	parsed := discordSessionKeyParts{
+		channelID:             parts[1],
+		shareSessionInChannel: true,
+	}
+	if len(parts) == 3 {
+		if parts[2] == "" {
+			return discordSessionKeyParts{}, fmt.Errorf("discord: invalid session key %q", sessionKey)
+		}
+		parsed.userID = parts[2]
+		parsed.shareSessionInChannel = false
+	}
+	return parsed, nil
+}
+
+func parseDiscordSessionKeyChannelID(sessionKey string) (string, error) {
+	parsed, err := parseDiscordSessionKey(sessionKey)
+	if err != nil {
+		return "", err
+	}
+	return parsed.channelID, nil
 }
 
 func resolveSessionKeyForChannel(channelID, userID string, shareSessionInChannel bool, threadIsolation bool, ops discordThreadOps) string {
@@ -323,7 +347,7 @@ func resolveSessionKeyForChannel(channelID, userID string, shareSessionInChannel
 		return buildSessionKey(channelID, userID, shareSessionInChannel)
 	}
 	if isThreadChannelType(ch.Type) {
-		return buildThreadSessionKey(channelID)
+		return buildThreadSessionKey(channelID, userID, shareSessionInChannel)
 	}
 	return buildSessionKey(channelID, userID, shareSessionInChannel)
 }
@@ -357,10 +381,14 @@ func resolveParentChannelID(channelID string, ops discordThreadOps) string {
 // rather than thread name. Without this distinction, threads break the
 // "channel name → workspace folder" convention because Discord threads
 // have their own names that rarely match a workspace directory.
-func resolveThreadReplyContext(m *discordgo.MessageCreate, botID string, ops discordThreadOps) (string, replyContext, string, error) {
+func resolveThreadReplyContext(m *discordgo.MessageCreate, botID string, shareSessionInChannel bool, ops discordThreadOps) (string, replyContext, string, error) {
 	ch, err := ops.ResolveChannel(m.ChannelID)
 	if err != nil {
 		return "", replyContext{}, "", fmt.Errorf("resolve channel %s: %w", m.ChannelID, err)
+	}
+	userID := ""
+	if m.Author != nil {
+		userID = m.Author.ID
 	}
 	if isThreadChannelType(ch.Type) {
 		// Message posted directly inside an existing thread. The parent
@@ -375,7 +403,7 @@ func resolveThreadReplyContext(m *discordgo.MessageCreate, botID string, ops dis
 			slog.Debug("discord: join existing thread failed", "thread", m.ChannelID, "error", err)
 		}
 		rc := replyContext{channelID: m.ChannelID, messageID: m.ID, threadID: m.ChannelID}
-		return buildThreadSessionKey(m.ChannelID), rc, parentChannelID, nil
+		return buildThreadSessionKey(m.ChannelID, userID, shareSessionInChannel), rc, parentChannelID, nil
 	}
 	if m.Message != nil && m.Message.Thread != nil && m.Message.Thread.ID != "" {
 		threadID := m.Message.Thread.ID
@@ -383,7 +411,7 @@ func resolveThreadReplyContext(m *discordgo.MessageCreate, botID string, ops dis
 			slog.Debug("discord: join attached thread failed", "thread", threadID, "error", err)
 		}
 		rc := replyContext{channelID: threadID, messageID: m.ID, threadID: threadID}
-		return buildThreadSessionKey(threadID), rc, m.ChannelID, nil
+		return buildThreadSessionKey(threadID, userID, shareSessionInChannel), rc, m.ChannelID, nil
 	}
 	if m.Flags&discordgo.MessageFlagsHasThread != 0 {
 		threadID := m.ID
@@ -391,7 +419,7 @@ func resolveThreadReplyContext(m *discordgo.MessageCreate, botID string, ops dis
 			slog.Debug("discord: join message thread failed", "thread", threadID, "error", err)
 		}
 		rc := replyContext{channelID: threadID, messageID: m.ID, threadID: threadID}
-		return buildThreadSessionKey(threadID), rc, m.ChannelID, nil
+		return buildThreadSessionKey(threadID, userID, shareSessionInChannel), rc, m.ChannelID, nil
 	}
 
 	thread, err := ops.StartThread(m.ChannelID, m.ID, threadNameForMessage(m, botID), 1440)
@@ -402,20 +430,20 @@ func resolveThreadReplyContext(m *discordgo.MessageCreate, botID string, ops dis
 		slog.Debug("discord: join new thread failed", "thread", thread.ID, "error", err)
 	}
 	rc := replyContext{channelID: thread.ID, messageID: m.ID, threadID: thread.ID}
-	return buildThreadSessionKey(thread.ID), rc, m.ChannelID, nil
+	return buildThreadSessionKey(thread.ID, userID, shareSessionInChannel), rc, m.ChannelID, nil
 }
 
 func resolveCronReplyTarget(sessionKey, title string, ops discordThreadOps) (string, replyContext, error) {
-	channelID, err := parseDiscordSessionKeyChannelID(sessionKey)
+	parsed, err := parseDiscordSessionKey(sessionKey)
 	if err != nil {
 		return "", replyContext{}, err
 	}
 
-	ch, err := ops.ResolveChannel(channelID)
+	ch, err := ops.ResolveChannel(parsed.channelID)
 	if err != nil {
-		return "", replyContext{}, fmt.Errorf("resolve channel %s: %w", channelID, err)
+		return "", replyContext{}, fmt.Errorf("resolve channel %s: %w", parsed.channelID, err)
 	}
-	parentChannelID := channelID
+	parentChannelID := parsed.channelID
 	parentType := ch.Type
 	if isThreadChannelType(ch.Type) {
 		if ch.ParentID == "" {
@@ -443,7 +471,7 @@ func resolveCronReplyTarget(sessionKey, title string, ops discordThreadOps) (str
 	}
 
 	rc := replyContext{channelID: thread.ID, threadID: thread.ID}
-	return buildThreadSessionKey(thread.ID), rc, nil
+	return buildThreadSessionKey(thread.ID, parsed.userID, parsed.shareSessionInChannel), rc, nil
 }
 
 // RegisterCommands registers bot commands with Discord for the slash command menu.
@@ -602,7 +630,7 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 		// (the historical, non-isolated behavior).
 		channelKey := ""
 		if p.threadIsolation && m.GuildID != "" {
-			threadSessionKey, threadCtx, parentChannelID, err := resolveThreadReplyContext(m, p.botID, sessionThreadOps{session: p.session})
+			threadSessionKey, threadCtx, parentChannelID, err := resolveThreadReplyContext(m, p.botID, p.shareSessionInChannel, sessionThreadOps{session: p.session})
 			if err != nil {
 				slog.Warn("discord: thread isolation setup failed, falling back", "message", m.ID, "channel", m.ChannelID, "error", err)
 			} else {
@@ -724,7 +752,7 @@ func (p *Platform) handleInteraction(s *discordgo.Session, i *discordgo.Interact
 		MessageID: i.ID,
 		ChannelID: i.ChannelID,
 		UserID:    userID, UserName: userName,
-		Content:  cmdText, ReplyCtx: rctx,
+		Content: cmdText, ReplyCtx: rctx,
 	}
 	msg.ChatName, _ = p.ResolveChannelName(channelID)
 	p.dispatchMessage(msg)
@@ -1072,14 +1100,23 @@ var _ core.ProgressCardPayloadSupport = (*progressPlatform)(nil)
 var _ core.ProgressUpdateThrottler = (*progressPlatform)(nil)
 
 func (p *Platform) ReconstructReplyCtx(sessionKey string) (any, error) {
-	// discord:{channelID}:{userID} or discord:{threadID}
-	parts := strings.SplitN(sessionKey, ":", 3)
-	if len(parts) < 2 || parts[0] != "discord" {
-		return nil, fmt.Errorf("discord: invalid session key %q", sessionKey)
+	// discord:{channelID} or discord:{channelID}:{userID}
+	parsed, err := parseDiscordSessionKey(sessionKey)
+	if err != nil {
+		return nil, err
 	}
-	rc := replyContext{channelID: parts[1]}
-	if len(parts) == 2 {
-		rc.threadID = parts[1]
+	rc := replyContext{channelID: parsed.channelID}
+	if parsed.shareSessionInChannel {
+		rc.threadID = parsed.channelID
+		return rc, nil
+	}
+	if p.session != nil {
+		ch, err := p.session.Channel(parsed.channelID)
+		if err != nil {
+			slog.Debug("discord: channel lookup for reply context failed", "channel", parsed.channelID, "error", err)
+		} else if isThreadChannelType(ch.Type) {
+			rc.threadID = parsed.channelID
+		}
 	}
 	return rc, nil
 }

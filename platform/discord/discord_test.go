@@ -112,7 +112,7 @@ func TestResolveThreadReplyContext_UsesExistingThreadChannel(t *testing.T) {
 		},
 	}
 
-	sessionKey, rc, parentChannelID, err := resolveThreadReplyContext(msg, "bot-1", ops)
+	sessionKey, rc, parentChannelID, err := resolveThreadReplyContext(msg, "bot-1", true, ops)
 	if err != nil {
 		t.Fatalf("resolveThreadReplyContext() error = %v", err)
 	}
@@ -150,7 +150,7 @@ func TestResolveThreadReplyContext_FallsBackToMessageChannelWhenParentMissing(t 
 			Author:    &discordgo.User{ID: "u1"},
 		},
 	}
-	_, _, parentChannelID, err := resolveThreadReplyContext(msg, "bot-1", ops)
+	_, _, parentChannelID, err := resolveThreadReplyContext(msg, "bot-1", true, ops)
 	if err != nil {
 		t.Fatalf("resolveThreadReplyContext() error = %v", err)
 	}
@@ -196,7 +196,7 @@ func TestResolveThreadReplyContext_CreatesThreadForGuildMessage(t *testing.T) {
 		},
 	}
 
-	sessionKey, rc, parentChannelID, err := resolveThreadReplyContext(msg, "bot-1", ops)
+	sessionKey, rc, parentChannelID, err := resolveThreadReplyContext(msg, "bot-1", true, ops)
 	if err != nil {
 		t.Fatalf("resolveThreadReplyContext() error = %v", err)
 	}
@@ -227,8 +227,40 @@ func TestSessionKeyForChannel_UsesThreadKeyWhenChannelIsThread(t *testing.T) {
 		},
 	}
 
-	if got := resolveSessionKeyForChannel("thread-7", "user-1", false, true, ops); got != "discord:thread-7" {
-		t.Fatalf("resolveSessionKeyForChannel() = %q, want discord:thread-7", got)
+	if got := resolveSessionKeyForChannel("thread-7", "user-1", false, true, ops); got != "discord:thread-7:user-1" {
+		t.Fatalf("resolveSessionKeyForChannel() = %q, want discord:thread-7:user-1", got)
+	}
+	if got := resolveSessionKeyForChannel("thread-7", "user-1", true, true, ops); got != "discord:thread-7" {
+		t.Fatalf("resolveSessionKeyForChannel(shared) = %q, want discord:thread-7", got)
+	}
+}
+
+func TestResolveThreadReplyContext_IsolatesUsersInThreadWhenChannelSessionsAreNotShared(t *testing.T) {
+	ops := fakeThreadOps{
+		resolveChannel: func(channelID string) (*discordgo.Channel, error) {
+			return &discordgo.Channel{
+				ID:       channelID,
+				Type:     discordgo.ChannelTypeGuildPublicThread,
+				ParentID: "channel-parent",
+			}, nil
+		},
+		joinThread: func(string) error { return nil },
+	}
+	msg := &discordgo.MessageCreate{
+		Message: &discordgo.Message{
+			ID:        "m1",
+			ChannelID: "thread-1",
+			GuildID:   "guild-1",
+			Author:    &discordgo.User{ID: "u1"},
+		},
+	}
+
+	sessionKey, _, _, err := resolveThreadReplyContext(msg, "bot-1", false, ops)
+	if err != nil {
+		t.Fatalf("resolveThreadReplyContext() error = %v", err)
+	}
+	if sessionKey != "discord:thread-1:u1" {
+		t.Fatalf("sessionKey = %q, want discord:thread-1:u1", sessionKey)
 	}
 }
 
@@ -294,6 +326,27 @@ func TestReconstructReplyCtx_ThreadSessionKey(t *testing.T) {
 	}
 }
 
+func TestReconstructReplyCtx_PerUserThreadSessionKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/channels/thread-7") {
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"id":"thread-7","type":11,"parent_id":"channel-1"}`)
+	}))
+	defer server.Close()
+
+	p := &Platform{session: newTestDiscordSession(t, server)}
+	rctx, err := p.ReconstructReplyCtx("discord:thread-7:user-1")
+	if err != nil {
+		t.Fatalf("ReconstructReplyCtx() error = %v", err)
+	}
+	rc := rctx.(replyContext)
+	if rc.channelID != "thread-7" || rc.threadID != "thread-7" {
+		t.Fatalf("replyContext = %#v, want per-user thread reply context", rc)
+	}
+}
+
 func TestResolveCronReplyTarget_CreatesStandaloneThread(t *testing.T) {
 	ops := fakeThreadOps{
 		resolveChannel: func(channelID string) (*discordgo.Channel, error) {
@@ -325,8 +378,8 @@ func TestResolveCronReplyTarget_CreatesStandaloneThread(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolveCronReplyTarget() error = %v", err)
 	}
-	if sessionKey != "discord:thread-fresh" {
-		t.Fatalf("sessionKey = %q, want discord:thread-fresh", sessionKey)
+	if sessionKey != "discord:thread-fresh:user-1" {
+		t.Fatalf("sessionKey = %q, want discord:thread-fresh:user-1", sessionKey)
 	}
 	if rc.channelID != "thread-fresh" || rc.threadID != "thread-fresh" {
 		t.Fatalf("replyContext = %#v, want fresh thread routing", rc)
@@ -378,6 +431,26 @@ func TestResolveCronReplyTarget_ReusesExistingThreadKey(t *testing.T) {
 	}
 	if startChannelID != "channel-1" {
 		t.Fatalf("startChannelID = %q, want channel-1", startChannelID)
+	}
+}
+
+func TestResolveCronReplyTarget_PreservesSharedThreadSessionKey(t *testing.T) {
+	ops := fakeThreadOps{
+		resolveChannel: func(channelID string) (*discordgo.Channel, error) {
+			return &discordgo.Channel{ID: channelID, Type: discordgo.ChannelTypeGuildText}, nil
+		},
+		startStandaloneThread: func(channelID, name string, typ discordgo.ChannelType, archiveDuration int) (*discordgo.Channel, error) {
+			return &discordgo.Channel{ID: "thread-shared", Type: discordgo.ChannelTypeGuildPublicThread}, nil
+		},
+		joinThread: func(threadID string) error { return nil },
+	}
+
+	sessionKey, _, err := resolveCronReplyTarget("discord:channel-1", "Daily sync", ops)
+	if err != nil {
+		t.Fatalf("resolveCronReplyTarget() error = %v", err)
+	}
+	if sessionKey != "discord:thread-shared" {
+		t.Fatalf("sessionKey = %q, want discord:thread-shared", sessionKey)
 	}
 }
 
@@ -1536,7 +1609,7 @@ func TestDispatchMessage_SetsChannelKeyForThreadIsolation(t *testing.T) {
 		Author:    &discordgo.User{ID: "U1", Username: "user1"},
 	}}
 
-	threadSessionKey, rctx, _, err := resolveThreadReplyContext(m, "BOT_ID", ops)
+	threadSessionKey, rctx, _, err := resolveThreadReplyContext(m, "BOT_ID", true, ops)
 	if err != nil {
 		t.Fatalf("resolveThreadReplyContext error: %v", err)
 	}
