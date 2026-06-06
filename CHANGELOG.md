@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### New Features
+- **Telegram progress cards**: render reasoning and tool progress as one editable Telegram message with expandable trace blocks.
+- **Telegram `/skills` pagination**: keep skill commands usable when Telegram's 100-command menu limit would otherwise omit them; use inline next/previous buttons or `/skills <page>`.
+- **Telegram `allow_chat`**: restrict a bot to specific chats or forum topics with `allow_chat = "<chat_id>,<chat_id>:<thread_id>"`.
+- **Windows instance locking**: Windows now uses an exclusive lock file instead of a diagnostic-only PID file, so duplicate instances are blocked consistently with Unix.
+
+### Fixed
+- **OpenCode model refresh**: wait for provider/model wiring before the initial OpenCode model refresh.
+- **Atomic write tests**: skip chmod assertions on mounts that do not support chmod.
+
+### CI
+- Split regular CI and release workflows, reuse the web build artifact for Go checks, and add deterministic release-local gates.
+
 ## v1.3.3-beta.2 (2026-05-09)
 
 Beta release with Slack Assistant API, DingTalk improvements, MAX platform webhook mode, and numerous platform fixes. No breaking changes.

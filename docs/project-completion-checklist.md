@@ -16,6 +16,8 @@ skill-pagination, CI split, and OpenCode model-refresh changes.
 - [x] Make atomic-write chmod tests skip on mounts that do not support chmod.
 - [x] Add Telegram `allow_chat` filtering for chat and forum-topic restrictions.
 - [x] Add Windows exclusive instance locking with PID-based `--force` termination.
+- [x] Add release notes for Telegram progress cards, skill pagination, chat allowlisting, CI split, OpenCode refresh, and Windows locking.
+- [x] Document `progress_style` for Telegram, Discord, and Feishu/Lark.
 
 ## Verification
 
@@ -33,8 +35,6 @@ skill-pagination, CI split, and OpenCode model-refresh changes.
 - [ ] Validate the split CI workflow on GitHub Actions after pushing the branch.
 - [ ] Decide whether Discord thread isolation should separate users inside one Discord thread when `share_session_in_channel=false`.
 - [ ] Revisit Feishu/Lark session-key derivation and reply-thread behavior so thread/root handling has one clear code path.
-- [ ] Add release notes for Telegram progress cards, skill pagination, and chat allowlisting.
-- [ ] Expand platform docs to mention `progress_style` consistently where compact/card styles are supported.
 
 ## Local Notes
 
