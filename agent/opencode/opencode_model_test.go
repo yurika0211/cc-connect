@@ -635,6 +635,7 @@ func TestNew_SurfacesPersistentModelCacheViaAvailableModels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	t.Cleanup(func() { _ = agent.Stop() })
 	switcher, ok := agent.(core.ModelSwitcher)
 	if !ok {
 		t.Fatalf("New() agent does not implement core.ModelSwitcher")
@@ -660,6 +661,7 @@ func TestAvailableModels_PrefersPersistentCacheOverDiscoveredModels(t *testing.T
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	t.Cleanup(func() { _ = agent.Stop() })
 	switcher, ok := agent.(core.ModelSwitcher)
 	if !ok {
 		t.Fatalf("New() agent does not implement core.ModelSwitcher")
@@ -685,6 +687,7 @@ func TestAvailableModels_ReturnsPersistentCacheWhenDiscoveryFails(t *testing.T) 
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	t.Cleanup(func() { _ = agent.Stop() })
 	switcher, ok := agent.(core.ModelSwitcher)
 	if !ok {
 		t.Fatalf("New() agent does not implement core.ModelSwitcher")
@@ -708,6 +711,7 @@ func TestAvailableModels_PersistsDiscoveryOnColdStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	t.Cleanup(func() { _ = agent.Stop() })
 	a := agent.(*Agent)
 
 	got := a.AvailableModels(context.Background())
@@ -748,6 +752,7 @@ func TestAvailableModels_BackgroundRefreshUpdatesDiskCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	t.Cleanup(func() { _ = agent.Stop() })
 	switcher, ok := agent.(core.ModelSwitcher)
 	if !ok {
 		t.Fatalf("New() agent does not implement core.ModelSwitcher")
@@ -786,6 +791,7 @@ func TestAvailableModels_BackgroundRefreshFailurePreservesCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	t.Cleanup(func() { _ = agent.Stop() })
 	a := agent.(*Agent)
 
 	got := a.AvailableModels(context.Background())
@@ -826,6 +832,7 @@ func TestAvailableModels_BackgroundRefreshSingleFlight(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	t.Cleanup(func() { _ = agent.Stop() })
 	a := agent.(*Agent)
 
 	for i := 0; i < 5; i++ {
@@ -864,6 +871,7 @@ func TestStartInitialModelRefresh_UsesCurrentProviderWiring(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	t.Cleanup(func() { _ = agent.Stop() })
 	a := agent.(*Agent)
 	a.SetProviders([]core.ProviderConfig{{
 		Name: "provider-a",
@@ -896,6 +904,7 @@ func TestStartInitialModelRefresh_PrewarmsColdStartCacheAfterProviderWiring(t *t
 	if err != nil {
 		t.Fatalf("New() error = %v", err)
 	}
+	t.Cleanup(func() { _ = agent.Stop() })
 	a := agent.(*Agent)
 	a.SetProviders([]core.ProviderConfig{{
 		Name: "provider-a",
@@ -1019,6 +1028,7 @@ func TestAvailableModels_BackgroundRefreshPersistsProviderKey(t *testing.T) {
 		}},
 		activeIdx: 0,
 	}
+	t.Cleanup(func() { _ = a.Stop() })
 	providerAKey := providerCacheKeyOf(t, a)
 	providerASnapshot := a.modelDiscoverySnapshot()
 	writePersistentModelCacheWithSnapshot(t, cachePath, providerASnapshot, []core.ModelOption{{Name: "cached/model"}}, time.Now())
@@ -1054,6 +1064,7 @@ func TestAvailableModels_BackgroundRefreshUsesProviderSnapshot(t *testing.T) {
 		},
 		activeIdx: 0,
 	}
+	t.Cleanup(func() { _ = a.Stop() })
 	providerAKey := providerCacheKeyOf(t, a)
 	providerASnapshot := a.modelDiscoverySnapshot()
 	writePersistentModelCacheWithSnapshot(t, cachePath, providerASnapshot, []core.ModelOption{{Name: "cached/model"}}, time.Now())
