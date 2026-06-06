@@ -43,6 +43,7 @@ func TestAtomicWriteFile_Overwrite(t *testing.T) {
 
 func TestAtomicWriteFile_Permissions(t *testing.T) {
 	dir := t.TempDir()
+	skipIfFileModePermUnsupported(t, dir, 0o600)
 	path := filepath.Join(dir, "test.txt")
 
 	if err := AtomicWriteFile(path, []byte("x"), 0600); err != nil {
@@ -55,6 +56,25 @@ func TestAtomicWriteFile_Permissions(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0600 {
 		t.Errorf("perm = %o, want 0600", perm)
+	}
+}
+
+func skipIfFileModePermUnsupported(t *testing.T, dir string, perm os.FileMode) {
+	t.Helper()
+
+	probe := filepath.Join(dir, ".perm-probe")
+	if err := os.WriteFile(probe, []byte("x"), 0o666); err != nil {
+		t.Fatalf("write permission probe: %v", err)
+	}
+	if err := os.Chmod(probe, perm); err != nil {
+		t.Skipf("filesystem does not support chmod: %v", err)
+	}
+	info, err := os.Stat(probe)
+	if err != nil {
+		t.Fatalf("stat permission probe: %v", err)
+	}
+	if got := info.Mode().Perm(); got != perm {
+		t.Skipf("filesystem does not preserve POSIX permission bits: chmod %o yielded %o", perm, got)
 	}
 }
 
