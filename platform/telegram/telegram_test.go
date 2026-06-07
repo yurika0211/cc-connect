@@ -649,7 +649,7 @@ func TestTelegramProgressPayloadPreviewRendersTraceHTML(t *testing.T) {
 	if parseMode != models.ParseModeHTML {
 		t.Fatalf("parse mode = %q, want HTML", parseMode)
 	}
-	for _, want := range []string{"Reasoning Trace", "Work Trace", "Inspecting the request", "Bash", "Running | 1 tool"} {
+	for _, want := range []string{"Reasoning Trace", "Tool Trace", "Inspecting the request", "Bash", "Running | 1 tool"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("sent preview %q missing %q", text, want)
 		}
@@ -689,7 +689,7 @@ func TestTelegramProgressPayloadUpdateRendersToolResult(t *testing.T) {
 	if parseMode != models.ParseModeHTML {
 		t.Fatalf("parse mode = %q, want HTML", parseMode)
 	}
-	for _, want := range []string{"Reasoning Trace", "Work Trace", "Bash", "Done | 1 tool"} {
+	for _, want := range []string{"Reasoning Trace", "Tool Trace", "Bash", "Done | 1 tool"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("edited preview %q missing %q", text, want)
 		}
@@ -767,6 +767,56 @@ func TestTelegramProgressPayloadRendersCompleteExpandableTrace(t *testing.T) {
 	}
 }
 
+func TestTelegramProgressPayloadSplitsAgentTraceFromToolTrace(t *testing.T) {
+	payload := core.BuildProgressCardPayloadV2([]core.ProgressCardEntry{
+		{Kind: core.ProgressEntryThinking, Text: "Preparing multi-agent run"},
+		{Kind: core.ProgressEntryToolUse, Tool: "web_search", Text: "query"},
+		{Kind: core.ProgressEntryToolResult, Tool: "web_search", Text: "search ok", Status: "completed"},
+		{Kind: core.ProgressEntryToolUse, Tool: "delegate_task", Text: `{"agent":"repo-agent","task":"inspect tg"}`},
+		{Kind: core.ProgressEntryToolResult, Tool: "delegate_task", Text: "done", Status: "completed"},
+		{Kind: core.ProgressEntryToolUse, Tool: "autonomy_nightly_replay", Text: `{"queue":"nightly replay"}`},
+		{Kind: core.ProgressEntryToolResult, Tool: "autonomy_nightly_replay", Text: "done", Status: "completed"},
+		{Kind: core.ProgressEntryToolUse, Tool: "heartbeat_check", Text: `{"target":"watchdog"}`},
+	}, false, "Codex", core.LangEnglish, core.ProgressCardStateRunning)
+
+	rendered := renderTelegramContent(payload)
+	if rendered.parseMode != models.ParseModeHTML {
+		t.Fatalf("parse mode = %q, want HTML", rendered.parseMode)
+	}
+	for _, want := range []string{
+		"Reasoning Trace",
+		"Tool Trace",
+		"Agent Trace",
+		"web_search",
+		"Running | 1 tool",
+		"delegate repo-agent ✅",
+		"autonomy nightly replay ✅",
+		"heartbeat watchdog ⏳",
+		"Running | 3 agent steps",
+	} {
+		if !strings.Contains(rendered.text, want) {
+			t.Fatalf("rendered trace missing %q: %q", want, rendered.text)
+		}
+	}
+	if strings.Count(rendered.text, "<blockquote expandable>") != 3 {
+		t.Fatalf("expected three expandable blocks, got %q", rendered.text)
+	}
+	toolStart := strings.Index(rendered.text, "Tool Trace")
+	agentStart := strings.Index(rendered.text, "Agent Trace")
+	if toolStart < 0 || agentStart < 0 {
+		t.Fatalf("missing trace headings: %q", rendered.text)
+	}
+	toolBlock := rendered.text[toolStart:agentStart]
+	for _, hidden := range []string{"delegate_task", "autonomy_nightly_replay", "heartbeat_check", "repo-agent", "nightly replay", "watchdog"} {
+		if strings.Contains(toolBlock, hidden) {
+			t.Fatalf("tool trace should not contain agent detail %q: %q", hidden, toolBlock)
+		}
+	}
+	if strings.Contains(rendered.text, "query") || strings.Contains(rendered.text, "search ok") || strings.Contains(rendered.text, "inspect tg") {
+		t.Fatalf("rendered trace should hide tool input/result details: %q", rendered.text)
+	}
+}
+
 func TestTelegramProgressPayloadFitsMessageLimit(t *testing.T) {
 	var items []core.ProgressCardEntry
 	for i := 1; i <= 80; i++ {
@@ -800,7 +850,7 @@ func TestTelegramProgressPayloadFitsMessageLimit(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Reasoning Trace",
-		"Work Trace",
+		"Tool Trace",
 		"earlier reasoning omitted",
 		"earlier tools omitted",
 		" → ",
